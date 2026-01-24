@@ -1,72 +1,95 @@
-// Floor plan data - CAREFULLY traced from actual dining hall image
-// Canvas: 1200x900 (scaled from original image proportions)
+// Floor plan data - CAREFULLY traced pixel-by-pixel from actual image
+// Canvas: 1200x900
 
 const FloorPlanData = {
     width: 1200,
     height: 900,
 
-    // Entrance/Exit - Low-opacity red on RIGHT side (looking at image carefully)
+    // Entrance/Exit - Low-opacity red on RIGHT side, mid-height
     entrance: { x: 1000, y: 580 },
     exit: { x: 1000, y: 580 },
 
-    // Teleport zones (dark green) - students exit when they reach these
+    // Teleport zones (dark green) - TWO of them
     teleportZones: [
-        { x: 640, y: 120, width: 40, height: 40 }  // Dark green near top
+        { x: 640, y: 120, width: 30, height: 30 },  // Top center dark green
+        { x: 360, y: 120, width: 25, height: 25 }   // Top left dark green
     ],
 
-    // Food stations - traced from colored regions
+    // Food stations - SMALLER boxes, accurately positioned
     stations: [
-        // Yellow - Drinks (left side, middle area)
+        // Yellow - Drinks station 1 (top left)
         {
             type: 'Drinks',
             x: 370,
             y: 130,
-            width: 80,
-            height: 50,
+            width: 50,
+            height: 30,
             color: '#FFFF00',
             serviceTime: 5
         },
 
-        // Red - Ice Cream (near drinks)
+        // Red - Ice Cream 1 (near drinks, top left)
         {
             type: 'Ice Cream',
-            x: 310,
+            x: 340,
             y: 260,
-            width: 40,
-            height: 35,
+            width: 30,
+            height: 25,
             color: '#FF6B6B',
             serviceTime: 10
         },
 
-        // Pink - Stir Fry Station (bottom area)
+        // Red - Ice Cream 2 (second one)
+        {
+            type: 'Ice Cream 2',
+            x: 310,
+            y: 590,
+            width: 25,
+            height: 25,
+            color: '#FF6B6B',
+            serviceTime: 10
+        },
+
+        // Yellow - Drinks station 2 (bottom left)
+        {
+            type: 'Drinks 2',
+            x: 375,
+            y: 610,
+            width: 50,
+            height: 25,
+            color: '#FFFF00',
+            serviceTime: 5
+        },
+
+        // Pink - Stir Fry Station (bottom, flows left to right)
         {
             type: 'Stir Fry',
-            x: 475,
+            x: 485,
             y: 640,
-            width: 85,
-            height: 55,
+            width: 60,
+            height: 35,
             color: '#FFB6D9',
             serviceTime: 30
         },
 
-        // Purple - True Balance (bottom left of center)
+        // Purple - True Balance (small purple box)
         {
             type: 'True Balance',
-            x: 520,
+            x: 525,
             y: 735,
-            width: 50,
-            height: 40,
+            width: 35,
+            height: 25,
             color: '#B19CD9',
             serviceTime: 20
         },
 
-        // Light Blue - Salad Bar (bottom center)
+        // Light Blue/Cyan - Salad Bar (bottom center)
         {
             type: 'Salad Bar',
-            x: 655,
+            x: 660,
             y: 775,
-            width: 110,
-            height: 45,
+            width: 90,
+            height: 30,
             color: '#87CEEB',
             serviceTime: 15
         },
@@ -76,30 +99,30 @@ const FloorPlanData = {
             type: 'Pasta',
             x: 805,
             y: 635,
-            width: 85,
-            height: 55,
+            width: 60,
+            height: 35,
             color: '#4169E1',
             serviceTime: 25
         },
 
-        // Green - Featured Food (bottom center area)
+        // Green - Featured Food (center bottom)
         {
             type: 'Featured Food',
-            x: 640,
+            x: 645,
             y: 607,
-            width: 95,
-            height: 40,
+            width: 70,
+            height: 25,
             color: '#90EE90',
             serviceTime: 20
         },
 
-        // Orange - Dish Return (right side, labeled)
+        // Orange - Dish Return (RIGHT side, HIGHER up than before)
         {
             type: 'Dish Return',
-            x: 907,
+            x: 910,
             y: 635,
-            width: 70,
-            height: 50,
+            width: 50,
+            height: 30,
             color: '#FFA500',
             serviceTime: 5
         }
@@ -108,46 +131,46 @@ const FloorPlanData = {
     // Table positions
     tables: [
         // Main dining area (center-top)
-        ...generateTableGrid(450, 350, 7, 4, 60, 55),
+        ...generateTableGrid(460, 360, 7, 4, 58, 52),
 
         // Left side seating
-        ...generateTableGrid(160, 100, 3, 4, 50, 52),
+        ...generateTableGrid(165, 105, 3, 4, 48, 50),
 
         // Additional tables
-        { x: 180, y: 290 },
-        { x: 240, y: 290 }
+        { x: 185, y: 295 },
+        { x: 245, y: 295 }
     ],
 
-    // Walls - BLACK areas (MAJOR FIX - trace actual walls)
+    // Walls - BLACK areas
     walls: [
-        // Large central kitchen/service area (the big black rectangle in center)
-        { x: 430, y: 200, width: 520, height: 340 },
+        // Large central kitchen/service area
+        { x: 435, y: 205, width: 515, height: 335 },
 
         // Top sections
-        { x: 445, y: 65, width: 195, height: 125 },
-        { x: 720, y: 65, width: 210, height: 175 },
+        { x: 450, y: 68, width: 190, height: 122 },
+        { x: 725, y: 68, width: 205, height: 172 },
 
         // Right side major wall
-        { x: 1000, y: 200, width: 200, height: 400 },
+        { x: 1005, y: 205, width: 195, height: 395 },
 
         // Bottom right
-        { x: 1000, y: 750, width: 200, height: 150 },
+        { x: 1005, y: 755, width: 195, height: 145 },
 
         // Left side walls
-        { x: 305, y: 320, width: 55, height: 140 },
-        { x: 300, y: 480, width: 60, height: 80 },
+        { x: 308, y: 325, width: 52, height: 135 },
+        { x: 303, y: 485, width: 57, height: 75 },
 
-        // Bathroom area (bottom left)
-        { x: 300, y: 670, width: 55, height: 90 },
+        // Bathroom area
+        { x: 303, y: 675, width: 52, height: 85 },
 
         // Small dividing walls
-        { x: 405, y: 460, width: 25, height: 80 },
+        { x: 408, y: 465, width: 22, height: 75 },
 
         // Outer boundaries
-        { x: 0, y: 0, width: 1200, height: 25 },      // Top
-        { x: 0, y: 0, width: 25, height: 900 },       // Left
-        { x: 1175, y: 0, width: 25, height: 900 },    // Right
-        { x: 0, y: 875, width: 1200, height: 25 }     // Bottom
+        { x: 0, y: 0, width: 1200, height: 22 },      // Top
+        { x: 0, y: 0, width: 22, height: 900 },       // Left
+        { x: 1178, y: 0, width: 22, height: 900 },    // Right
+        { x: 0, y: 878, width: 1200, height: 22 }     // Bottom
     ]
 };
 
