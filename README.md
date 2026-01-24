@@ -2,6 +2,18 @@
 
 An agent-based simulation modeling student flow through a college dining hall. Think "RollerCoaster Tycoon" but for a dining venue - identify bottlenecks, optimize layout, and understand traffic patterns.
 
+## 🌐 **Run it in Your Browser!**
+
+**Easiest way to see students walking around:**
+
+1. Open `web/index.html` in any browser
+2. Watch students (colored dots) flow through your dining hall in real-time!
+3. Adjust arrival rates and simulation speed with sliders
+
+See [web/README.md](web/README.md) for deployment options.
+
+---
+
 ## Overview
 
 This simulation models individual students (agents) as colored dots moving through a dining hall, making decisions based on:
@@ -41,6 +53,19 @@ Based on the provided floor plan:
 
 ## Usage
 
+### 🌐 Web Version (Recommended!)
+
+**Just open in browser - no installation needed:**
+
+```bash
+# Open web/index.html directly, or run a local server:
+cd web
+python3 -m http.server 8000
+# Then visit: http://localhost:8000
+```
+
+### 💻 Java Desktop Version
+
 ### Compile
 ```bash
 ./compile.sh
@@ -74,13 +99,20 @@ java -cp bin main.DiningHallSimulationTerminal 60
 
 ## Visualization Modes
 
-### GUI Mode
+### Web Version (HTML5 Canvas)
+- **No installation required** - runs in any browser
+- **Interactive controls**: Arrival rate, simulation speed sliders
+- **Live dashboard**: Student count, queue lengths, simulation time
+- **Smooth animations**: 60 FPS canvas rendering
+- **Colored dots** representing students flowing through stations
+
+### Java GUI Mode
 - **Arrival Rate Slider**: Adjust how frequently students enter (1-10 seconds between arrivals)
 - Watch students move in real-time as colored dots
 - See queue lengths at each station
 - Real-time statistics panel
 
-### Terminal Mode
+### Java Terminal Mode
 - Live text-based dashboard with updates every 0.5 seconds
 - Bar charts showing:
   - Queue lengths at each station (████████████)

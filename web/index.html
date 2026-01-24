@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dining Hall Flow Simulation</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            overflow: hidden;
+        }
+
+        #container {
+            display: flex;
+            height: 100vh;
+        }
+
+        #canvasContainer {
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #16213e;
+        }
+
+        canvas {
+            border: 2px solid #0f3460;
+            background: #0f1923;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+        }
+
+        #sidebar {
+            width: 300px;
+            background: #0f3460;
+            padding: 20px;
+            overflow-y: auto;
+        }
+
+        h1 {
+            font-size: 18px;
+            margin-bottom: 15px;
+            color: #e94560;
+        }
+
+        .stat {
+            margin-bottom: 15px;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 5px;
+        }
+
+        .stat-label {
+            font-size: 12px;
+            color: #aaa;
+            margin-bottom: 5px;
+        }
+
+        .stat-value {
+            font-size: 20px;
+            font-weight: bold;
+            color: #e94560;
+        }
+
+        .legend {
+            margin-top: 20px;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+
+        .legend-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .control {
+            margin-top: 20px;
+        }
+
+        .control label {
+            display: block;
+            font-size: 12px;
+            margin-bottom: 5px;
+            color: #aaa;
+        }
+
+        input[type="range"] {
+            width: 100%;
+        }
+
+        .queue-list {
+            margin-top: 15px;
+        }
+
+        .queue-item {
+            font-size: 11px;
+            margin-bottom: 5px;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .queue-bar {
+            width: 100px;
+            height: 8px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 4px;
+            overflow: hidden;
+        }
+
+        .queue-bar-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #e94560, #f39c12);
+            transition: width 0.3s;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <div id="canvasContainer">
+            <canvas id="simulationCanvas" width="1200" height="900"></canvas>
+        </div>
+
+        <div id="sidebar">
+            <h1>🍽️ Dining Hall Simulation</h1>
+
+            <div class="stat">
+                <div class="stat-label">Active Students</div>
+                <div class="stat-value" id="studentCount">0</div>
+            </div>
+
+            <div class="stat">
+                <div class="stat-label">Simulation Time</div>
+                <div class="stat-value" id="simTime">00:00</div>
+            </div>
+
+            <div class="control">
+                <label for="arrivalRate">Arrival Rate: <span id="arrivalRateValue">3.0</span>s</label>
+                <input type="range" id="arrivalRate" min="0.5" max="10" step="0.5" value="3">
+            </div>
+
+            <div class="control">
+                <label for="speedControl">Simulation Speed: <span id="speedValue">1.0</span>x</label>
+                <input type="range" id="speedControl" min="0.5" max="3" step="0.5" value="1">
+            </div>
+
+            <div class="legend">
+                <div style="font-size: 13px; margin-bottom: 10px; color: #e94560;">Student Types</div>
+                <div class="legend-item">
+                    <div class="legend-color" style="background: #228B22;"></div>
+                    <span>Vegan</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-color" style="background: #3CB371;"></div>
+                    <span>Vegetarian</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-color" style="background: #FFA500;"></div>
+                    <span>Allergy-Conscious</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-color" style="background: #4682B4;"></div>
+                    <span>Omnivore</span>
+                </div>
+            </div>
+
+            <div class="queue-list">
+                <div style="font-size: 13px; margin-bottom: 10px; color: #e94560;">Station Queues</div>
+                <div id="queueDisplay"></div>
+            </div>
+        </div>
+    </div>
+
+    <script src="simulation.js"></script>
+</body>
+</html>
