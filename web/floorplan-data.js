@@ -5,9 +5,9 @@ const FloorPlanData = {
     width: 1200,
     height: 900,
 
-    // Entrance/Exit - bottom left near bathrooms
-    entrance: { x: 340, y: 820 },
-    exit: { x: 340, y: 820 },
+    // Entrance/Exit - RIGHT side, near dish return (low-opacity red)
+    entrance: { x: 950, y: 820 },
+    exit: { x: 950, y: 820 },
 
     // Food stations - traced from colored regions in the floor plan
     stations: [
