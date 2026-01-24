@@ -69,8 +69,12 @@ document.getElementById('imageOpacity').addEventListener('input', (e) => {
 });
 
 // Setup mode - drawing
+let selectedItemForMove = null;
+let moveOffset = { x: 0, y: 0 };
+
 function setDrawMode(type) {
     drawMode = type;
+    selectedItemForMove = null; // Clear selection when changing modes
     document.querySelectorAll('button[id^="btn"]').forEach(btn => btn.classList.remove('active'));
     const btnId = 'btn' + type.charAt(0).toUpperCase() + type.slice(1).replace(/([A-Z])/g, match => match);
     const btn = document.getElementById(btnId);
@@ -84,15 +88,48 @@ canvas.addEventListener('mousedown', (e) => {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
-    dragStart = { x: Math.round(x), y: Math.round(y) };
+    // Check if clicking on existing item to move it
+    if (!drawMode) {
+        selectedItemForMove = null;
+        for (let item of items) {
+            const halfW = item.width / 2;
+            const halfH = item.height / 2;
+            if (x >= item.x - halfW && x <= item.x + halfW &&
+                y >= item.y - halfH && y <= item.y + halfH) {
+                selectedItemForMove = item;
+                moveOffset.x = x - item.x;
+                moveOffset.y = y - item.y;
+                break;
+            }
+        }
+    } else {
+        // Start drawing new item
+        dragStart = { x: Math.round(x), y: Math.round(y) };
+    }
 });
 
 canvas.addEventListener('mousemove', (e) => {
-    if (mode !== 'setup' || !dragStart || !drawMode) return;
+    if (mode !== 'setup') return;
 
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    // Moving existing item
+    if (selectedItemForMove) {
+        selectedItemForMove.x = Math.round(x - moveOffset.x);
+        selectedItemForMove.y = Math.round(y - moveOffset.y);
+        render();
+
+        // Show coordinates
+        ctx.fillStyle = '#e94560';
+        ctx.font = '14px Arial';
+        ctx.fillText(`Position: (${selectedItemForMove.x}, ${selectedItemForMove.y})`, 10, 20);
+        return;
+    }
+
+    // Drawing new item
+    if (!dragStart || !drawMode) return;
 
     render();
 
@@ -117,10 +154,26 @@ canvas.addEventListener('mousemove', (e) => {
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 2;
     ctx.strokeRect(dragStart.x, dragStart.y, dx, dy);
+
+    // Show size while drawing
+    ctx.fillStyle = '#e94560';
+    ctx.font = '14px Arial';
+    ctx.fillText(`Size: ${Math.abs(dx)} x ${Math.abs(dy)}`, 10, 20);
 });
 
 canvas.addEventListener('mouseup', (e) => {
-    if (mode !== 'setup' || !dragStart || !drawMode) return;
+    if (mode !== 'setup') return;
+
+    // Finished moving item
+    if (selectedItemForMove) {
+        selectedItemForMove = null;
+        updateItemsList();
+        render();
+        return;
+    }
+
+    // Finished drawing new item
+    if (!dragStart || !drawMode) return;
 
     const rect = canvas.getBoundingClientRect();
     const x = Math.round(e.clientX - rect.left);
@@ -134,10 +187,14 @@ canvas.addEventListener('mouseup', (e) => {
         return; // Too small, ignore
     }
 
+    // Calculate top-left corner, then center
+    const left = Math.min(dragStart.x, x);
+    const top = Math.min(dragStart.y, y);
+
     const item = {
         type: drawMode,
-        x: Math.min(dragStart.x, x) + width / 2,
-        y: Math.min(dragStart.y, y) + height / 2,
+        x: left + width / 2,
+        y: top + height / 2,
         width: width,
         height: height
     };
