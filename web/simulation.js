@@ -1,7 +1,10 @@
-// Dining Hall Flow Simulation - Web Version
+// Dining Hall Flow Simulation - V2 with Walls and Pathfinding
 
 const canvas = document.getElementById('simulationCanvas');
 const ctx = canvas.getContext('2d');
+
+// Initialize pathfinder with walls from floor plan
+const pathfinder = new PathFinder(FloorPlanData.walls, FloorPlanData.width, FloorPlanData.height, 15);
 
 // Dietary preferences
 const DietaryPreference = {
@@ -26,64 +29,30 @@ const State = {
     EXITING: 'EXITING'
 };
 
-// Station types
-const StationType = {
-    STIR_FRY: 'Stir Fry',
-    TRUE_BALANCE: 'True Balance',
-    SALAD_BAR: 'Salad Bar',
-    PASTA: 'Pasta',
-    FEATURED_FOOD: 'Featured Food',
-    DRINKS: 'Drinks',
-    ICE_CREAM: 'Ice Cream',
-    DISH_RETURN: 'Dish Return'
-};
+// Load stations from floor plan data
+const stations = FloorPlanData.stations.map(stationData => ({
+    ...stationData,
+    queue: [],
+    currentStudent: null,
+    serviceTimeRemaining: 0
+}));
 
-// Stations based on floor plan
-const stations = [
-    { type: StationType.DRINKS, x: 350, y: 600, color: '#FFFF00', serviceTime: 5 },
-    { type: StationType.STIR_FRY, x: 475, y: 625, color: '#FFC0CB', serviceTime: 30 },
-    { type: StationType.TRUE_BALANCE, x: 520, y: 725, color: '#9370DB', serviceTime: 20 },
-    { type: StationType.SALAD_BAR, x: 650, y: 775, color: '#ADD8E6', serviceTime: 15 },
-    { type: StationType.PASTA, x: 805, y: 625, color: '#4169E1', serviceTime: 25 },
-    { type: StationType.FEATURED_FOOD, x: 640, y: 610, color: '#90EE90', serviceTime: 20 },
-    { type: StationType.ICE_CREAM, x: 340, y: 590, color: '#FFB6C1', serviceTime: 10 },
-    { type: StationType.DISH_RETURN, x: 910, y: 635, color: '#FFA500', serviceTime: 5 }
-];
+// Load other data from floor plan
+const entrance = FloorPlanData.entrance;
+const exit = FloorPlanData.exit;
+const tables = FloorPlanData.tables;
+const walls = FloorPlanData.walls;
 
-// Initialize station queues
-stations.forEach(station => {
-    station.queue = [];
-    station.currentStudent = null;
-    station.serviceTimeRemaining = 0;
-});
-
-// Entrance and table positions
-const entrance = { x: 300, y: 850 };
-const exit = { x: 300, y: 850 };
-
-// Table positions
-const tables = [];
-for (let x = 400; x < 850; x += 60) {
-    for (let y = 350; y < 550; y += 60) {
-        tables.push({ x, y, occupied: false });
-    }
-}
-for (let x = 150; x < 300; x += 60) {
-    for (let y = 80; y < 250; y += 60) {
-        tables.push({ x, y, occupied: false });
-    }
-}
-
-// Student class
+// Student class with pathfinding
 class Student {
     constructor() {
         this.id = Student.nextId++;
         this.x = entrance.x;
         this.y = entrance.y;
-        this.targetX = null;
-        this.targetY = null;
+        this.path = [];
+        this.pathIndex = 0;
         this.state = State.ENTERING;
-        this.speed = 30 + Math.random() * 20; // pixels per second
+        this.speed = 40 + Math.random() * 30; // pixels per second
         this.knowsWhatTheyWant = Math.random() > 0.5;
         this.eatingTimeRemaining = 0;
         this.currentStation = null;
@@ -94,39 +63,61 @@ class Student {
         if (rand < 0.15) {
             this.dietaryPreference = DietaryPreference.VEGAN;
             this.color = '#228B22';
-            this.preferredStations = [StationType.SALAD_BAR, StationType.TRUE_BALANCE, StationType.STIR_FRY];
+            this.preferredStations = ['Salad Bar', 'True Balance', 'Stir Fry'];
         } else if (rand < 0.35) {
             this.dietaryPreference = DietaryPreference.VEGETARIAN;
             this.color = '#3CB371';
-            this.preferredStations = [StationType.PASTA, StationType.SALAD_BAR, StationType.STIR_FRY, StationType.TRUE_BALANCE];
+            this.preferredStations = ['Pasta', 'Salad Bar', 'Stir Fry', 'True Balance'];
         } else if (rand < 0.45) {
             this.dietaryPreference = DietaryPreference.ALLERGY_CONSCIOUS;
             this.color = '#FFA500';
-            this.preferredStations = [StationType.TRUE_BALANCE, StationType.SALAD_BAR];
+            this.preferredStations = ['True Balance', 'Salad Bar'];
         } else {
             this.dietaryPreference = DietaryPreference.OMNIVORE;
             this.color = '#4682B4';
-            this.preferredStations = [StationType.FEATURED_FOOD, StationType.PASTA, StationType.STIR_FRY, StationType.SALAD_BAR];
+            this.preferredStations = ['Featured Food', 'Pasta', 'Stir Fry', 'Salad Bar'];
         }
 
         this.state = State.DECIDING;
     }
 
+    setPathTo(targetX, targetY) {
+        const waypoints = pathfinder.findPath(this.x, this.y, targetX, targetY);
+        if (waypoints.length > 0) {
+            this.path = waypoints;
+            this.path.push({ x: targetX, y: targetY }); // Add final destination
+            this.pathIndex = 0;
+        } else {
+            this.path = [{ x: targetX, y: targetY }];
+            this.pathIndex = 0;
+        }
+    }
+
     update(deltaTime) {
-        // Move towards target if applicable
-        if (this.targetX !== null && this.targetY !== null &&
+        // Follow path if in moving states
+        if (this.path.length > 0 && this.pathIndex < this.path.length &&
             (this.state === State.MOVING_TO_STATION || this.state === State.MOVING_TO_TABLE ||
              this.state === State.MOVING_TO_DISH_RETURN || this.state === State.EXITING)) {
 
-            const dx = this.targetX - this.x;
-            const dy = this.targetY - this.y;
+            const target = this.path[this.pathIndex];
+            const dx = target.x - this.x;
+            const dy = target.y - this.y;
             const distance = Math.sqrt(dx * dx + dy * dy);
 
             if (distance < this.speed * deltaTime) {
-                this.x = this.targetX;
-                this.y = this.targetY;
-                this.onReachedTarget();
+                // Reached waypoint
+                this.x = target.x;
+                this.y = target.y;
+                this.pathIndex++;
+
+                // Reached final destination
+                if (this.pathIndex >= this.path.length) {
+                    this.path = [];
+                    this.pathIndex = 0;
+                    this.onReachedDestination();
+                }
             } else {
+                // Move towards waypoint
                 this.x += (dx / distance) * this.speed * deltaTime;
                 this.y += (dy / distance) * this.speed * deltaTime;
             }
@@ -140,14 +131,15 @@ class Student {
                     this.assignedTable.occupied = false;
                 }
                 this.state = State.MOVING_TO_DISH_RETURN;
-                const dishStation = stations.find(s => s.type === StationType.DISH_RETURN);
-                this.targetX = dishStation.x;
-                this.targetY = dishStation.y;
+                const dishStation = stations.find(s => s.type === 'Dish Return');
+                if (dishStation) {
+                    this.setPathTo(dishStation.x, dishStation.y);
+                }
             }
         }
     }
 
-    onReachedTarget() {
+    onReachedDestination() {
         switch (this.state) {
             case State.MOVING_TO_STATION:
                 this.state = State.WAITING_IN_QUEUE;
@@ -157,16 +149,15 @@ class Student {
                 break;
             case State.MOVING_TO_TABLE:
                 this.state = State.EATING;
-                this.eatingTimeRemaining = 600 + Math.random() * 600; // 10-20 "minutes" in sim time
+                this.eatingTimeRemaining = 600 + Math.random() * 600; // 10-20 sim minutes
                 break;
             case State.MOVING_TO_DISH_RETURN:
                 this.state = State.DECIDING_SECOND_MEAL;
                 setTimeout(() => {
                     if (Math.random() < 0.3) {
-                        this.state = State.DECIDING; // Get dessert
+                        this.state = State.DECIDING; // Get dessert/second meal
                     } else {
-                        this.targetX = exit.x;
-                        this.targetY = exit.y;
+                        this.setPathTo(exit.x, exit.y);
                         this.state = State.EXITING;
                     }
                 }, 100);
@@ -181,7 +172,8 @@ class Student {
         for (const stationType of this.preferredStations) {
             const station = stations.find(s => s.type === stationType);
             if (station) {
-                const score = station.queue.length * 10 + this.preferredStations.indexOf(stationType);
+                const queueSize = station.queue.length + (station.currentStudent ? 1 : 0);
+                const score = queueSize * 10 + this.preferredStations.indexOf(stationType);
                 if (score < bestScore) {
                     bestScore = score;
                     bestStation = station;
@@ -193,6 +185,15 @@ class Student {
     }
 
     draw() {
+        // Draw path (debug - optional)
+        // ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+        // ctx.beginPath();
+        // for (let i = this.pathIndex; i < this.path.length; i++) {
+        //     if (i === this.pathIndex) ctx.moveTo(this.path[i].x, this.path[i].y);
+        //     else ctx.lineTo(this.path[i].x, this.path[i].y);
+        // }
+        // ctx.stroke();
+
         // Draw student as circle
         ctx.fillStyle = this.color;
         ctx.beginPath();
@@ -212,7 +213,7 @@ class Student {
         }
 
         // Draw outline
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(this.x, this.y, 6, 0, Math.PI * 2);
@@ -228,7 +229,6 @@ let simulationTime = 0;
 let timeSinceLastArrival = 0;
 let arrivalRate = 3.0;
 let simulationSpeed = 1.0;
-let totalStudentsSpawned = 0;
 
 // Update stations
 function updateStations(deltaTime) {
@@ -248,8 +248,7 @@ function updateStations(deltaTime) {
                 if (table) {
                     table.occupied = true;
                     student.assignedTable = table;
-                    student.targetX = table.x;
-                    student.targetY = table.y;
+                    student.setPathTo(table.x, table.y);
                     student.state = State.MOVING_TO_TABLE;
                 }
                 station.currentStudent = null;
@@ -271,7 +270,6 @@ function simulate() {
     // Spawn new students
     if (timeSinceLastArrival >= arrivalRate) {
         students.push(new Student());
-        totalStudentsSpawned++;
         timeSinceLastArrival = 0;
     }
 
@@ -281,8 +279,10 @@ function simulate() {
             const chosenStation = student.chooseStation();
             if (chosenStation) {
                 student.currentStation = chosenStation;
-                student.targetX = chosenStation.x + (chosenStation.queue.length * 15);
-                student.targetY = chosenStation.y + 20;
+                const queuePos = chosenStation.queue.length;
+                const targetX = chosenStation.x + (queuePos * 12);
+                const targetY = chosenStation.y + 30;
+                student.setPathTo(targetX, targetY);
                 student.state = State.MOVING_TO_STATION;
             }
         }
@@ -298,7 +298,7 @@ function simulate() {
         if (s.state === State.EXITING) {
             const dx = s.x - exit.x;
             const dy = s.y - exit.y;
-            return Math.sqrt(dx * dx + dy * dy) > 5;
+            return Math.sqrt(dx * dx + dy * dy) > 10;
         }
         return true;
     });
@@ -315,40 +315,62 @@ function simulate() {
 // Render function
 function render() {
     // Clear canvas
-    ctx.fillStyle = '#0f1923';
+    ctx.fillStyle = '#f5f5f0';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Draw walls
+    ctx.fillStyle = '#2c2c2c';
+    walls.forEach(wall => {
+        ctx.fillRect(wall.x, wall.y, wall.width, wall.height);
+    });
+
+    // Draw walkable areas (light gray)
+    ctx.fillStyle = '#e8e8e0';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Redraw walls on top
+    ctx.fillStyle = '#2c2c2c';
+    walls.forEach(wall => {
+        ctx.fillRect(wall.x, wall.y, wall.width, wall.height);
+    });
 
     // Draw entrance/exit
     ctx.fillStyle = 'rgba(255, 100, 100, 0.3)';
     ctx.fillRect(entrance.x - 40, entrance.y - 20, 80, 40);
-    ctx.fillStyle = '#fff';
+    ctx.fillStyle = '#333';
     ctx.font = '12px Arial';
     ctx.textAlign = 'center';
-    ctx.fillText('ENTRANCE/EXIT', entrance.x, entrance.y);
+    ctx.fillText('ENTRANCE/EXIT', entrance.x, entrance.y + 4);
 
     // Draw stations
     stations.forEach(station => {
         ctx.fillStyle = station.color;
-        ctx.fillRect(station.x - 30, station.y - 15, 60, 30);
+        ctx.fillRect(station.x - station.width / 2, station.y - station.height / 2, station.width, station.height);
         ctx.strokeStyle = '#000';
         ctx.lineWidth = 2;
-        ctx.strokeRect(station.x - 30, station.y - 15, 60, 30);
+        ctx.strokeRect(station.x - station.width / 2, station.y - station.height / 2, station.width, station.height);
 
         ctx.fillStyle = '#000';
-        ctx.font = '10px Arial';
+        ctx.font = '9px Arial';
         ctx.textAlign = 'center';
         ctx.fillText(station.type, station.x, station.y + 3);
 
         // Draw queue count
+        const queueSize = station.queue.length + (station.currentStudent ? 1 : 0);
         ctx.fillStyle = '#fff';
-        ctx.font = '12px Arial';
-        ctx.fillText(`Q: ${station.queue.length + (station.currentStudent ? 1 : 0)}`, station.x, station.y + 40);
+        ctx.font = '11px Arial';
+        ctx.fillText(`Q: ${queueSize}`, station.x, station.y + station.height / 2 + 15);
     });
 
     // Draw tables
     tables.forEach(table => {
-        ctx.fillStyle = table.occupied ? 'rgba(100, 255, 100, 0.2)' : 'rgba(200, 200, 200, 0.1)';
-        ctx.fillRect(table.x - 8, table.y - 8, 16, 16);
+        ctx.fillStyle = table.occupied ? 'rgba(100, 200, 100, 0.4)' : 'rgba(180, 180, 180, 0.3)';
+        ctx.beginPath();
+        ctx.arc(table.x, table.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#666';
+        ctx.lineWidth = 1;
+        ctx.stroke();
     });
 
     // Draw students
@@ -368,7 +390,6 @@ function updateUI() {
     const queueDisplay = document.getElementById('queueDisplay');
     queueDisplay.innerHTML = stations.map(station => {
         const queueSize = station.queue.length + (station.currentStudent ? 1 : 0);
-        const barWidth = Math.min(queueSize * 10, 100);
         return `
             <div class="queue-item">
                 <span style="flex: 1;">${station.type}</span>
