@@ -1,4 +1,4 @@
-// SIMPLIFIED - Items stored as top-left corner + width/height (no centers!)
+// ULTRA SIMPLE - Store rectangles as they are drawn, no center-point nonsense during drawing
 
 const canvas = document.getElementById('simulationCanvas');
 const ctx = canvas.getContext('2d');
@@ -28,7 +28,7 @@ let arrivalRate = 3.0;
 let simulationSpeed = 1.0;
 let animationId = null;
 
-// Student states and preferences
+// Student states
 const State = {
     ENTERING: 'ENTERING',
     DECIDING: 'DECIDING',
@@ -41,13 +41,6 @@ const State = {
     WAITING_AT_DISH_RETURN: 'WAITING_AT_DISH_RETURN',
     DECIDING_SECOND_MEAL: 'DECIDING_SECOND_MEAL',
     EXITING: 'EXITING'
-};
-
-const DietaryPreference = {
-    VEGAN: 'VEGAN',
-    VEGETARIAN: 'VEGETARIAN',
-    ALLERGY_CONSCIOUS: 'ALLERGY_CONSCIOUS',
-    OMNIVORE: 'OMNIVORE'
 };
 
 // Image upload
@@ -74,13 +67,13 @@ function setDrawMode(type) {
     drawMode = type;
     selectedItem = null;
     document.querySelectorAll('button[id^="btn"]').forEach(btn => btn.classList.remove('active'));
-    if (type === null) return; // Move mode
+    if (type === null) return;
     const btnId = 'btn' + type.charAt(0).toUpperCase() + type.slice(1).replace(/([A-Z])/g, m => m);
     const btn = document.getElementById(btnId);
     if (btn) btn.classList.add('active');
 }
 
-// Mouse events
+// Mouse events - SUPER SIMPLE
 canvas.addEventListener('mousedown', (e) => {
     if (mode !== 'setup') return;
     const rect = canvas.getBoundingClientRect();
@@ -88,19 +81,14 @@ canvas.addEventListener('mousedown', (e) => {
     const my = e.clientY - rect.top;
 
     if (!drawMode) {
-        // Move mode - check if clicking on item (items stored with CENTER)
+        // Move mode
         selectedItem = null;
         for (let item of items) {
-            // Calculate bounds from center
-            const left = item.x - item.width / 2;
-            const top = item.y - item.height / 2;
-            const right = item.x + item.width / 2;
-            const bottom = item.y + item.height / 2;
-
-            if (mx >= left && mx <= right && my >= top && my <= bottom) {
+            if (mx >= item.left && mx <= item.left + item.width &&
+                my >= item.top && my <= item.top + item.height) {
                 selectedItem = item;
-                dragOffset.x = mx - item.x;  // Offset from center
-                dragOffset.y = my - item.y;
+                dragOffset.x = mx - item.left;
+                dragOffset.y = my - item.top;
                 break;
             }
         }
@@ -117,51 +105,45 @@ canvas.addEventListener('mousemove', (e) => {
     const my = e.clientY - rect.top;
 
     if (selectedItem) {
-        // Moving item - item.x and item.y are CENTER coordinates
-        selectedItem.x = mx - dragOffset.x;
-        selectedItem.y = my - dragOffset.y;
+        // Moving item
+        selectedItem.left = mx - dragOffset.x;
+        selectedItem.top = my - dragOffset.y;
         render();
         ctx.fillStyle = '#0ff';
         ctx.font = 'bold 16px Arial';
-        ctx.fillText(`Center: (${Math.round(selectedItem.x)}, ${Math.round(selectedItem.y)})`, 10, 25);
+        ctx.fillText(`Position: (${Math.round(selectedItem.left)}, ${Math.round(selectedItem.top)})`, 10, 25);
     } else if (dragStart && drawMode) {
         // Drawing preview
         render();
 
-        // Calculate rectangle bounds
         const left = Math.min(dragStart.x, mx);
         const top = Math.min(dragStart.y, my);
         const right = Math.max(dragStart.x, mx);
         const bottom = Math.max(dragStart.y, my);
-        const w = right - left;
-        const h = bottom - top;
+        const width = right - left;
+        const height = bottom - top;
 
-        // Calculate center
-        const centerX = left + w / 2;
-        const centerY = top + h / 2;
-
-        // Draw preview from bounds (should match final)
+        // Draw preview rectangle EXACTLY where mouse is
         ctx.fillStyle = getColor(drawMode);
         ctx.globalAlpha = 0.7;
         if (drawMode === 'table') {
             ctx.beginPath();
-            ctx.arc(centerX, centerY, Math.min(w, h)/2, 0, Math.PI * 2);
+            ctx.arc(left + width/2, top + height/2, Math.min(width, height)/2, 0, Math.PI * 2);
             ctx.fill();
         } else {
-            // Draw at EXACT bounds
-            ctx.fillRect(left, top, w, h);
+            ctx.fillRect(left, top, width, height);
         }
         ctx.globalAlpha = 1.0;
 
-        // Green outline at EXACT bounds
+        // Green outline
         ctx.strokeStyle = '#0f0';
         ctx.lineWidth = 3;
-        ctx.strokeRect(left, top, w, h);
+        ctx.strokeRect(left, top, width, height);
 
-        // Show size and center
+        // Show size
         ctx.fillStyle = '#0f0';
         ctx.font = 'bold 18px Arial';
-        ctx.fillText(`${w}x${h} center:(${Math.round(centerX)},${Math.round(centerY)})`, left + 5, top - 5);
+        ctx.fillText(`${width}x${height}`, left + 5, top - 5);
     }
 });
 
@@ -181,26 +163,21 @@ canvas.addEventListener('mouseup', (e) => {
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
-    // Calculate rectangle bounds
     const left = Math.min(dragStart.x, mx);
     const top = Math.min(dragStart.y, my);
     const right = Math.max(dragStart.x, mx);
     const bottom = Math.max(dragStart.y, my);
-    const w = right - left;
-    const h = bottom - top;
+    const width = right - left;
+    const height = bottom - top;
 
-    if (w > 5 && h > 5) {
-        // Calculate CENTER of the drawn rectangle
-        const centerX = left + w / 2;
-        const centerY = top + h / 2;
-
-        // Store with CENTER as reference point
+    if (width > 5 && height > 5) {
+        // Store rectangle EXACTLY as drawn
         items.push({
             type: drawMode,
-            x: centerX,  // CENTER X
-            y: centerY,  // CENTER Y
-            width: w,
-            height: h
+            left: left,
+            top: top,
+            width: width,
+            height: height
         });
         updateItemsList();
     }
@@ -240,7 +217,7 @@ function getName(type) {
 function updateItemsList() {
     document.getElementById('itemsList').innerHTML = items.map((item, i) => `
         <div class="item">
-            <span>${getName(item.type)} (${Math.round(item.x)}, ${Math.round(item.y)}) ${item.width}x${item.height}</span>
+            <span>${getName(item.type)} @(${Math.round(item.left)}, ${Math.round(item.top)}) ${item.width}x${item.height}</span>
             <button class="delete-btn" onclick="deleteItem(${i})">×</button>
         </div>
     `).join('');
@@ -271,32 +248,30 @@ function render() {
     }
 
     if (mode === 'setup') {
+        // Draw all items EXACTLY where they are stored
         items.forEach(item => {
             ctx.fillStyle = getColor(item.type);
 
-            // item.x, item.y are CENTER coordinates
-            // Calculate bounds
-            const left = item.x - item.width / 2;
-            const top = item.y - item.height / 2;
-
             if (item.type === 'table') {
                 ctx.beginPath();
-                ctx.arc(item.x, item.y, Math.min(item.width, item.height)/2, 0, Math.PI * 2);
+                const centerX = item.left + item.width/2;
+                const centerY = item.top + item.height/2;
+                ctx.arc(centerX, centerY, Math.min(item.width, item.height)/2, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.strokeStyle = '#fff';
                 ctx.lineWidth = 2;
                 ctx.stroke();
             } else {
-                // Draw from calculated bounds
-                ctx.fillRect(left, top, item.width, item.height);
+                // Draw rectangle EXACTLY where stored
+                ctx.fillRect(item.left, item.top, item.width, item.height);
                 ctx.strokeStyle = '#fff';
                 ctx.lineWidth = 2;
-                ctx.strokeRect(left, top, item.width, item.height);
+                ctx.strokeRect(item.left, item.top, item.width, item.height);
 
                 ctx.fillStyle = '#fff';
                 ctx.font = '11px Arial';
                 ctx.textAlign = 'center';
-                ctx.fillText(getName(item.type), item.x, item.y + 4);
+                ctx.fillText(getName(item.type), item.left + item.width/2, item.top + item.height/2 + 4);
             }
         });
     } else if (mode === 'simulation') {
@@ -311,7 +286,6 @@ function startSimulation() {
         return;
     }
 
-    // Check for entrance
     const entranceItem = items.find(i => i.type === 'entrance');
     if (!entranceItem) {
         alert('Please draw an Entrance/Exit (red box)!');
@@ -324,44 +298,38 @@ function startSimulation() {
     document.getElementById('setupControls').style.display = 'none';
     document.getElementById('simControls').style.display = 'block';
 
-    // Convert items to simulation data (items stored with CENTER coordinates)
+    // Convert drawn rectangles to simulation data (using centers for agents)
     entrance = {
-        x: entranceItem.x,  // Center
-        y: entranceItem.y   // Center
+        x: entranceItem.left + entranceItem.width / 2,
+        y: entranceItem.top + entranceItem.height / 2
     };
-    exit = {
-        x: entranceItem.x,  // Center
-        y: entranceItem.y   // Center
-    };
+    exit = { x: entrance.x, y: entrance.y };
 
-    // Walls - convert center to top-left for pathfinding
+    // Walls keep top-left coordinates for pathfinding
     walls = items.filter(i => i.type === 'wall').map(i => ({
-        x: i.x - i.width / 2,
-        y: i.y - i.height / 2,
+        x: i.left,
+        y: i.top,
         width: i.width,
         height: i.height
     }));
 
-    // Teleport zones - convert center to top-left
     teleportZones = items.filter(i => i.type === 'teleport').map(i => ({
-        x: i.x - i.width / 2,
-        y: i.y - i.height / 2,
+        x: i.left,
+        y: i.top,
         width: i.width,
         height: i.height
     }));
 
-    // Tables - use center
     tables = items.filter(i => i.type === 'table').map(i => ({
-        x: i.x,
-        y: i.y,
+        x: i.left + i.width / 2,
+        y: i.top + i.height / 2,
         occupied: false
     }));
 
-    // Stations - use center
     stations = items.filter(i => !['entrance', 'wall', 'teleport', 'table'].includes(i.type)).map(i => ({
         type: getName(i.type),
-        x: i.x,
-        y: i.y,
+        x: i.left + i.width / 2,
+        y: i.top + i.height / 2,
         width: i.width,
         height: i.height,
         color: getColor(i.type),
@@ -371,15 +339,12 @@ function startSimulation() {
         serviceTimeRemaining: 0
     }));
 
-    // Initialize pathfinder
     pathfinder = new PathFinder(walls, canvas.width, canvas.height, 10);
 
-    // Reset simulation state
     students = [];
     simulationTime = 0;
     timeSinceLastArrival = 0;
 
-    // Setup controls
     document.getElementById('arrivalRate').addEventListener('input', (e) => {
         arrivalRate = parseFloat(e.target.value);
         document.getElementById('arrivalRateValue').textContent = arrivalRate.toFixed(1);
@@ -390,7 +355,6 @@ function startSimulation() {
         document.getElementById('speedValue').textContent = simulationSpeed.toFixed(1);
     });
 
-    // Start animation loop
     let lastTime = Date.now();
     function animate() {
         const currentTime = Date.now();
@@ -422,7 +386,7 @@ function stopSimulation() {
     render();
 }
 
-// Simulation logic
+// Student class
 class Student {
     constructor() {
         this.id = Student.nextId++;
@@ -593,24 +557,22 @@ function updateSimulation(dt) {
 }
 
 function renderSimulation() {
-    // Draw walls (already in top-left format)
+    // Draw walls
     ctx.fillStyle = '#2c2c2c';
     walls.forEach(w => ctx.fillRect(w.x, w.y, w.width, w.height));
 
-    // Draw teleports (already in top-left format)
+    // Draw teleports
     ctx.fillStyle = 'rgba(0, 128, 64, 0.4)';
     teleportZones.forEach(z => ctx.fillRect(z.x, z.y, z.width, z.height));
 
-    // Draw entrance (stored with center coordinates in items)
+    // Draw entrance
     const entranceItem = items.find(i => i.type === 'entrance');
     if (entranceItem) {
         ctx.fillStyle = 'rgba(255, 100, 100, 0.4)';
-        const left = entranceItem.x - entranceItem.width / 2;
-        const top = entranceItem.y - entranceItem.height / 2;
-        ctx.fillRect(left, top, entranceItem.width, entranceItem.height);
+        ctx.fillRect(entranceItem.left, entranceItem.top, entranceItem.width, entranceItem.height);
     }
 
-    // Draw stations (stored with center coordinates)
+    // Draw stations
     stations.forEach(s => {
         ctx.fillStyle = s.color;
         const left = s.x - s.width / 2;
@@ -627,7 +589,7 @@ function renderSimulation() {
         ctx.fillText(`Q: ${q}`, s.x, s.y + s.height/2 + 15);
     });
 
-    // Draw tables (center coordinates)
+    // Draw tables
     tables.forEach(t => {
         ctx.fillStyle = t.occupied ? 'rgba(100, 200, 100, 0.4)' : 'rgba(180, 180, 180, 0.3)';
         ctx.beginPath();
