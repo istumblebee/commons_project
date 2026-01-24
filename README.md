@@ -1,0 +1,111 @@
+# Dining Hall Flow Simulation
+
+An agent-based simulation modeling student flow through a college dining hall. Think "RollerCoaster Tycoon" but for a dining venue - identify bottlenecks, optimize layout, and understand traffic patterns.
+
+## Overview
+
+This simulation models individual students (agents) as colored dots moving through a dining hall, making decisions based on:
+- **Dietary preferences** (Vegan, Vegetarian, Allergy-Conscious, Omnivore)
+- **Queue lengths** at stations
+- **Decision-making** (some students know exactly what they want, others browse first)
+
+## Student Flow
+
+1. **Enter venue** through main entrance
+2. **Choose station** based on dietary preference and queue length
+3. **Wait in line** to be served
+4. **Get food** from chosen station
+5. **Sit and eat** (10-20 simulated minutes)
+6. **Return dishes** to dish return area
+7. **Decide**: Get another item (dessert) or exit?
+8. **Exit venue**
+
+## Food Stations
+
+Based on the provided floor plan:
+- **Pink**: Stir Fry Station
+- **Purple**: True Balance (allergen-free)
+- **Light Blue**: Salad Bar
+- **Blue**: Pasta Station
+- **Green**: Featured Food Station
+- **Yellow**: Drink Stations
+- **Red**: Ice Cream (dessert)
+- **Orange**: Dish Return
+
+## Student Types (Color-Coded)
+
+- **Green**: Vegan (prefers Salad, True Balance, Stir Fry)
+- **Light Green**: Vegetarian (prefers Pasta, Salad, Stir Fry)
+- **Orange**: Allergy-Conscious (prefers True Balance, Salad)
+- **Blue**: Omnivore (prefers Featured Food, Pasta, Stir Fry)
+
+## Usage
+
+### Compile
+```bash
+./compile.sh
+```
+
+### Run
+```bash
+./run.sh
+```
+
+Or manually:
+```bash
+javac -d bin $(find src -name "*.java")
+java -cp bin main.DiningHallSimulation
+```
+
+## Controls
+
+- **Arrival Rate Slider**: Adjust how frequently students enter (1-10 seconds between arrivals)
+
+## Project Structure
+
+```
+dining-hall-sim/
+├── src/
+│   └── main/
+│       ├── DiningHallSimulation.java  # Main entry point
+│       ├── model/
+│       │   ├── Position.java          # 2D coordinates
+│       │   ├── Student.java           # Student agent with state machine
+│       │   ├── Station.java           # Food station with queue
+│       │   └── DiningHall.java        # Overall venue layout
+│       ├── simulation/
+│       │   └── SimulationEngine.java  # Core simulation loop
+│       └── ui/
+│           └── SimulationPanel.java   # Swing visualization
+├── bin/                               # Compiled classes
+├── compile.sh                         # Compilation script
+└── run.sh                             # Execution script
+```
+
+## Features
+
+✓ Agent-based student behavior
+✓ Dietary preference modeling
+✓ Queue management at stations
+✓ Real-time visualization
+✓ Time-based eating simulation
+✓ Configurable arrival rates
+
+## Future Enhancements
+
+- [ ] A* pathfinding around walls
+- [ ] Heat maps for bottleneck analysis
+- [ ] Export statistics (avg wait time, throughput)
+- [ ] Dynamic station service times
+- [ ] Peak hour simulation modes
+- [ ] Table occupancy tracking
+- [ ] Load floor plan from image file
+
+## Requirements
+
+- Java 8 or higher
+- Swing support (included in standard JDK)
+
+## Author
+
+Created for analyzing flow patterns and bottlenecks in college dining halls.
