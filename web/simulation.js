@@ -3,6 +3,18 @@
 const canvas = document.getElementById('simulationCanvas');
 const ctx = canvas.getContext('2d');
 
+// Load floor plan image
+const floorPlanImage = new Image();
+floorPlanImage.src = '../assets/floorplan.png';
+let imageLoaded = false;
+floorPlanImage.onload = () => {
+    imageLoaded = true;
+    console.log('Floor plan image loaded');
+};
+floorPlanImage.onerror = () => {
+    console.log('Floor plan image failed to load, continuing without it');
+};
+
 // Initialize pathfinder with walls from floor plan
 const pathfinder = new PathFinder(FloorPlanData.walls, FloorPlanData.width, FloorPlanData.height, 15);
 
@@ -318,21 +330,22 @@ function render() {
     ctx.fillStyle = '#f5f5f0';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // Draw walls
-    ctx.fillStyle = '#2c2c2c';
-    walls.forEach(wall => {
-        ctx.fillRect(wall.x, wall.y, wall.width, wall.height);
-    });
+    // Draw floor plan image as background if loaded
+    if (imageLoaded && floorPlanImage.complete) {
+        ctx.globalAlpha = 0.6; // Make it semi-transparent
+        ctx.drawImage(floorPlanImage, 0, 0, canvas.width, canvas.height);
+        ctx.globalAlpha = 1.0; // Reset alpha
+    } else {
+        // Fallback: Draw walkable areas (light gray) if image not loaded
+        ctx.fillStyle = '#e8e8e0';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // Draw walkable areas (light gray)
-    ctx.fillStyle = '#e8e8e0';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Redraw walls on top
-    ctx.fillStyle = '#2c2c2c';
-    walls.forEach(wall => {
-        ctx.fillRect(wall.x, wall.y, wall.width, wall.height);
-    });
+        // Draw walls
+        ctx.fillStyle = '#2c2c2c';
+        walls.forEach(wall => {
+            ctx.fillRect(wall.x, wall.y, wall.width, wall.height);
+        });
+    }
 
     // Draw entrance/exit
     ctx.fillStyle = 'rgba(255, 100, 100, 0.3)';
