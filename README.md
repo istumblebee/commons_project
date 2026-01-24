@@ -46,20 +46,48 @@ Based on the provided floor plan:
 ./compile.sh
 ```
 
-### Run
+### Run (GUI Mode)
 ```bash
 ./run.sh
+```
+
+### Run (Terminal Mode - for headless environments)
+```bash
+./run_terminal.sh [duration_in_seconds]
+```
+
+Example: Run a 60-second simulation in terminal mode
+```bash
+./run_terminal.sh 60
 ```
 
 Or manually:
 ```bash
 javac -d bin $(find src -name "*.java")
+
+# GUI version
 java -cp bin main.DiningHallSimulation
+
+# Terminal version
+java -cp bin main.DiningHallSimulationTerminal 60
 ```
 
-## Controls
+## Visualization Modes
 
+### GUI Mode
 - **Arrival Rate Slider**: Adjust how frequently students enter (1-10 seconds between arrivals)
+- Watch students move in real-time as colored dots
+- See queue lengths at each station
+- Real-time statistics panel
+
+### Terminal Mode
+- Live text-based dashboard with updates every 0.5 seconds
+- Bar charts showing:
+  - Queue lengths at each station (████████████)
+  - Student states (moving, eating, waiting, etc.)
+  - Dietary preference distribution
+- Perfect for headless/server environments
+- Shows simulation summary at completion
 
 ## Project Structure
 
