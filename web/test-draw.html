@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>TEST - Draw Tool</title>
+    <style>
+        body { margin: 20px; background: #222; color: #fff; font-family: Arial; }
+        canvas { border: 2px solid #0ff; background: #000; cursor: crosshair; }
+        button { padding: 15px; margin: 5px; font-size: 14px; }
+        #info { margin: 10px 0; padding: 10px; background: #333; }
+    </style>
+</head>
+<body>
+    <h1>🧪 DRAWING TEST</h1>
+    <div id="info">
+        <div>Status: <span id="status">Ready</span></div>
+        <div>Last drawn: <span id="lastSize">None</span></div>
+    </div>
+    <button onclick="drawMode='rect'" style="background: #f00;">Draw Red Rectangle</button>
+    <button onclick="drawMode='blue'" style="background: #00f; color: #fff;">Draw Blue Rectangle</button>
+    <button onclick="drawMode=null; items=[]; render();">Clear All</button>
+    <br><br>
+    <canvas id="canvas" width="800" height="600"></canvas>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        let drawMode = null;
+        let dragStart = null;
+        let items = [];
+
+        canvas.addEventListener('mousedown', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            dragStart = {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+            };
+            document.getElementById('status').textContent = 'Drawing...';
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            if (!dragStart || !drawMode) return;
+
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            render();
+
+            // Show preview
+            const w = x - dragStart.x;
+            const h = y - dragStart.y;
+
+            ctx.fillStyle = drawMode === 'rect' ? 'rgba(255,0,0,0.5)' : 'rgba(0,0,255,0.5)';
+            ctx.fillRect(dragStart.x, dragStart.y, w, h);
+
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(dragStart.x, dragStart.y, w, h);
+
+            // Show size
+            ctx.fillStyle = '#0f0';
+            ctx.font = '20px Arial';
+            ctx.fillText(`${Math.abs(w)} x ${Math.abs(h)}`, 10, 30);
+        });
+
+        canvas.addEventListener('mouseup', (e) => {
+            if (!dragStart || !drawMode) return;
+
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            const w = Math.abs(x - dragStart.x);
+            const h = Math.abs(y - dragStart.y);
+
+            if (w > 5 && h > 5) {
+                items.push({
+                    x: Math.min(dragStart.x, x),
+                    y: Math.min(dragStart.y, y),
+                    width: w,
+                    height: h,
+                    color: drawMode === 'rect' ? '#f00' : '#00f'
+                });
+
+                document.getElementById('lastSize').textContent = `${w} x ${h}`;
+                document.getElementById('status').textContent = `Drew ${w}x${h} rectangle`;
+            }
+
+            dragStart = null;
+            render();
+        });
+
+        function render() {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            items.forEach(item => {
+                ctx.fillStyle = item.color;
+                ctx.fillRect(item.x, item.y, item.width, item.height);
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(item.x, item.y, item.width, item.height);
+            });
+        }
+
+        render();
+    </script>
+</body>
+</html>
