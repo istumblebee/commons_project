@@ -153,14 +153,18 @@ canvas.addEventListener('mousemove', (e) => {
         ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
         ctx.fill();
     } else {
-        // Draw rectangle preview - NOW MATCHES FINAL POSITION!
-        ctx.fillRect(left, top, w, h);
+        // Draw rectangle preview - USE CENTER COORDINATES TO MATCH FINAL!
+        const centerX = left + w / 2;
+        const centerY = top + h / 2;
+        ctx.fillRect(centerX - w/2, centerY - h/2, w, h);
     }
 
     ctx.globalAlpha = 1.0;
     ctx.strokeStyle = '#0f0'; // Green outline so you see it clearly
     ctx.lineWidth = 3;
-    ctx.strokeRect(left, top, w, h);
+    const centerX = left + w / 2;
+    const centerY = top + h / 2;
+    ctx.strokeRect(centerX - w/2, centerY - h/2, w, h);
 
     // Show size while drawing - bigger and brighter
     ctx.fillStyle = '#0f0';
