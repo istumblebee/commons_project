@@ -1,141 +1,150 @@
-// Floor plan data extracted from the actual dining hall layout
-// Coordinates and regions traced from the floor plan image
+// Floor plan data traced from actual dining hall layout image
+// Coordinates mapped to 1200x900 canvas
 
 const FloorPlanData = {
-    // Canvas dimensions
     width: 1200,
-    height: 1000,
+    height: 900,
 
-    // Entrance/Exit (low-opacity red in bottom left)
-    entrance: { x: 320, y: 850 },
-    exit: { x: 320, y: 850 },
+    // Entrance/Exit - bottom left near bathrooms
+    entrance: { x: 340, y: 820 },
+    exit: { x: 340, y: 820 },
 
-    // Food stations with accurate positions from colored regions
+    // Food stations - traced from colored regions in the floor plan
     stations: [
-        // Yellow - Drinks (top left area)
+        // Yellow - Drinks (bottom left, above entrance)
         {
             type: 'Drinks',
-            x: 360,
-            y: 140,
-            width: 70,
-            height: 40,
+            x: 380,
+            y: 610,
+            width: 90,
+            height: 35,
             color: '#FFFF00',
             serviceTime: 5
         },
 
-        // Red - Ice Cream (near drinks, top left)
+        // Red - Ice Cream (small red box near drinks)
         {
             type: 'Ice Cream',
-            x: 340,
-            y: 260,
-            width: 40,
+            x: 330,
+            y: 590,
+            width: 35,
             height: 30,
             color: '#FF6B6B',
             serviceTime: 10
         },
 
-        // Pink - Stir Fry Station (flows left to right, bottom section)
+        // Pink - Stir Fry Station (bottom section, pink outline)
         {
             type: 'Stir Fry',
             x: 485,
-            y: 625,
-            width: 80,
+            y: 640,
+            width: 90,
             height: 50,
             color: '#FFB6D9',
             serviceTime: 30
         },
 
-        // Purple - True Balance (below stir fry)
+        // Purple - True Balance (small purple box near stir fry)
         {
             type: 'True Balance',
-            x: 500,
-            y: 730,
-            width: 50,
-            height: 40,
+            x: 535,
+            y: 735,
+            width: 45,
+            height: 35,
             color: '#B19CD9',
             serviceTime: 20
         },
 
-        // Light Blue - Salad Bar (bottom center)
+        // Light Blue - Salad Bar (bottom center, cyan bar)
         {
             type: 'Salad Bar',
-            x: 655,
-            y: 765,
-            width: 100,
+            x: 665,
+            y: 775,
+            width: 110,
             height: 40,
             color: '#87CEEB',
             serviceTime: 15
         },
 
-        // Blue - Pasta Station (right side, flows around)
+        // Blue - Pasta Station (bottom right area)
         {
             type: 'Pasta',
             x: 805,
-            y: 620,
-            width: 70,
+            y: 635,
+            width: 80,
             height: 50,
             color: '#4169E1',
             serviceTime: 25
         },
 
-        // Green - Featured Food Station (center, flows left to right)
+        // Green - Featured Food Station (green bar at top of bottom section)
         {
             type: 'Featured Food',
-            x: 640,
-            y: 605,
-            width: 90,
-            height: 40,
+            x: 645,
+            y: 607,
+            width: 100,
+            height: 35,
             color: '#90EE90',
             serviceTime: 20
         },
 
-        // Orange - Dish Return (right side)
+        // Orange - Dish Return (far right, labeled "Dish Return")
         {
             type: 'Dish Return',
-            x: 910,
+            x: 915,
             y: 635,
-            width: 60,
-            height: 40,
+            width: 75,
+            height: 45,
             color: '#FFA500',
             serviceTime: 5
         }
     ],
 
-    // Table positions (gray areas with circle symbols)
+    // Table positions - gray circles with brown centers
     tables: [
-        // Main dining area (center-right, large table section)
-        ...generateTableGrid(420, 360, 8, 4, 55, 55),
+        // Main dining area (center-top, grid of tables)
+        ...generateTableGrid(440, 340, 8, 5, 55, 50),
 
-        // Upper left seating area
-        ...generateTableGrid(140, 100, 3, 3, 50, 50),
+        // Left side seating area (top left)
+        ...generateTableGrid(155, 90, 3, 4, 48, 50),
 
-        // Additional scattered tables
-        { x: 180, y: 180 },
-        { x: 240, y: 180 },
-        { x: 180, y: 240 }
+        // Additional left side tables
+        { x: 180, y: 280 },
+        { x: 240, y: 280 },
+        { x: 180, y: 330 }
     ],
 
-    // Wall segments (black areas)
-    // These are approximate major wall boundaries
+    // Walls - black areas (MAJOR REVISION based on actual image)
     walls: [
+        // Large central black area (kitchen/service area)
+        { x: 450, y: 190, width: 500, height: 350 },
+
+        // Top black section
+        { x: 450, y: 60, width: 190, height: 120 },
+
+        // Upper right black area
+        { x: 720, y: 60, width: 200, height: 180 },
+
+        // Right side black wall
+        { x: 990, y: 200, width: 210, height: 600 },
+
+        // Bottom right corner
+        { x: 1000, y: 800, width: 200, height: 100 },
+
+        // Left side vertical wall section
+        { x: 310, y: 310, width: 50, height: 150 },
+
+        // Bathroom area walls (left bottom)
+        { x: 300, y: 670, width: 50, height: 80 },
+
+        // Small walls near entrance
+        { x: 410, y: 450, width: 30, height: 100 },
+
         // Outer boundaries
-        { x: 0, y: 0, width: 1200, height: 20 },  // Top
-        { x: 0, y: 0, width: 20, height: 1000 },  // Left
-        { x: 1180, y: 0, width: 20, height: 1000 },  // Right
-        { x: 0, y: 980, width: 1200, height: 20 },  // Bottom
-
-        // Large central black area (middle section)
-        { x: 430, y: 180, width: 520, height: 360 },
-
-        // Upper black sections
-        { x: 450, y: 60, width: 200, height: 100 },
-
-        // Right side black areas
-        { x: 990, y: 200, width: 140, height: 600 },
-
-        // Internal walls and barriers
-        { x: 300, y: 300, width: 60, height: 150 },
-        { x: 380, y: 60, width: 30, height: 200 }
+        { x: 0, y: 0, width: 1200, height: 30 },  // Top edge
+        { x: 0, y: 0, width: 30, height: 900 },   // Left edge
+        { x: 1170, y: 0, width: 30, height: 900 }, // Right edge
+        { x: 0, y: 870, width: 1200, height: 30 }  // Bottom edge
     ]
 };
 
