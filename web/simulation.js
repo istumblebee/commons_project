@@ -54,6 +54,33 @@ const entrance = FloorPlanData.entrance;
 const exit = FloorPlanData.exit;
 const tables = FloorPlanData.tables;
 const walls = FloorPlanData.walls;
+const teleportZones = FloorPlanData.teleportZones;
+
+// Collision detection helper
+function checkCollisionWithOthers(student, newX, newY, allStudents) {
+    const MIN_DISTANCE = 12; // Minimum distance between students
+    for (const other of allStudents) {
+        if (other.id === student.id) continue;
+        const dx = newX - other.x;
+        const dy = newY - other.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        if (distance < MIN_DISTANCE) {
+            return true; // Collision detected
+        }
+    }
+    return false;
+}
+
+// Check if student is in teleport zone
+function checkTeleportZone(x, y) {
+    for (const zone of teleportZones) {
+        if (x >= zone.x && x <= zone.x + zone.width &&
+            y >= zone.y && y <= zone.y + zone.height) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Student class with pathfinding
 class Student {
@@ -105,7 +132,14 @@ class Student {
         }
     }
 
-    update(deltaTime) {
+    update(deltaTime, allStudents) {
+        // Check if in teleport zone - instantly exit
+        if (checkTeleportZone(this.x, this.y)) {
+            this.state = State.EXITING;
+            this.exitedViaTeleport = true;
+            return;
+        }
+
         // Follow path if in moving states
         if (this.path.length > 0 && this.pathIndex < this.path.length &&
             (this.state === State.MOVING_TO_STATION || this.state === State.MOVING_TO_TABLE ||
@@ -117,9 +151,11 @@ class Student {
             const distance = Math.sqrt(dx * dx + dy * dy);
 
             if (distance < this.speed * deltaTime) {
-                // Reached waypoint
-                this.x = target.x;
-                this.y = target.y;
+                // Check collision before moving to waypoint
+                if (!checkCollisionWithOthers(this, target.x, target.y, allStudents)) {
+                    this.x = target.x;
+                    this.y = target.y;
+                }
                 this.pathIndex++;
 
                 // Reached final destination
@@ -129,9 +165,17 @@ class Student {
                     this.onReachedDestination();
                 }
             } else {
-                // Move towards waypoint
-                this.x += (dx / distance) * this.speed * deltaTime;
-                this.y += (dy / distance) * this.speed * deltaTime;
+                // Move towards waypoint with collision detection
+                const newX = this.x + (dx / distance) * this.speed * deltaTime;
+                const newY = this.y + (dy / distance) * this.speed * deltaTime;
+
+                if (!checkCollisionWithOthers(this, newX, newY, allStudents)) {
+                    this.x = newX;
+                    this.y = newY;
+                } else {
+                    // Slow down when blocked
+                    this.speed = Math.max(10, this.speed * 0.8);
+                }
             }
         }
 
@@ -299,7 +343,7 @@ function simulate() {
             }
         }
 
-        student.update(deltaTime);
+        student.update(deltaTime, students);
     });
 
     // Update stations
@@ -308,6 +352,11 @@ function simulate() {
     // Remove exited students
     students = students.filter(s => {
         if (s.state === State.EXITING) {
+            // Remove if exited via teleport
+            if (s.exitedViaTeleport) {
+                return false;
+            }
+            // Remove if close enough to exit
             const dx = s.x - exit.x;
             const dy = s.y - exit.y;
             return Math.sqrt(dx * dx + dy * dy) > 10;
@@ -347,10 +396,16 @@ function render() {
         });
     }
 
+    // Draw teleport zones (dark green)
+    ctx.fillStyle = 'rgba(0, 128, 64, 0.4)';
+    teleportZones.forEach(zone => {
+        ctx.fillRect(zone.x, zone.y, zone.width, zone.height);
+    });
+
     // Draw entrance/exit
-    ctx.fillStyle = 'rgba(255, 100, 100, 0.3)';
+    ctx.fillStyle = 'rgba(255, 100, 100, 0.4)';
     ctx.fillRect(entrance.x - 40, entrance.y - 20, 80, 40);
-    ctx.fillStyle = '#333';
+    ctx.fillStyle = '#fff';
     ctx.font = '12px Arial';
     ctx.textAlign = 'center';
     ctx.fillText('ENTRANCE/EXIT', entrance.x, entrance.y + 4);
