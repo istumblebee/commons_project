@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dining Hall Simulation - Setup & Run</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            overflow: hidden;
+        }
+
+        #container {
+            display: flex;
+            height: 100vh;
+        }
+
+        #canvasContainer {
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #16213e;
+            position: relative;
+        }
+
+        canvas {
+            border: 2px solid #0f3460;
+            background: #0f1923;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+            cursor: crosshair;
+        }
+
+        #sidebar {
+            width: 350px;
+            background: #0f3460;
+            padding: 20px;
+            overflow-y: auto;
+        }
+
+        h1 {
+            font-size: 18px;
+            margin-bottom: 15px;
+            color: #e94560;
+        }
+
+        .mode-indicator {
+            padding: 15px;
+            background: #e94560;
+            border-radius: 8px;
+            text-align: center;
+            font-weight: bold;
+            margin-bottom: 20px;
+            font-size: 16px;
+        }
+
+        .mode-indicator.simulation {
+            background: #27ae60;
+        }
+
+        .section {
+            margin-bottom: 20px;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 5px;
+        }
+
+        .section h3 {
+            color: #e94560;
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        button {
+            width: 100%;
+            padding: 12px;
+            margin: 5px 0;
+            background: #16213e;
+            color: #fff;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.2s;
+        }
+
+        button:hover {
+            background: #1f2f50;
+        }
+
+        button.active {
+            background: #e94560;
+            box-shadow: 0 0 10px rgba(233, 69, 96, 0.5);
+        }
+
+        button.go-button {
+            background: #27ae60;
+            font-size: 18px;
+            font-weight: bold;
+            padding: 20px;
+            margin-top: 20px;
+        }
+
+        button.go-button:hover {
+            background: #2ecc71;
+            transform: scale(1.02);
+        }
+
+        button.stop-button {
+            background: #e74c3c;
+        }
+
+        .item-list {
+            max-height: 300px;
+            overflow-y: auto;
+            font-size: 11px;
+        }
+
+        .item {
+            background: rgba(255, 255, 255, 0.08);
+            padding: 8px;
+            margin: 5px 0;
+            border-radius: 3px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .delete-btn {
+            padding: 3px 10px;
+            background: #e74c3c;
+            width: auto;
+            font-size: 11px;
+        }
+
+        .instructions {
+            font-size: 11px;
+            color: #aaa;
+            line-height: 1.4;
+            margin-bottom: 10px;
+        }
+
+        input[type="file"] {
+            width: 100%;
+            padding: 8px;
+            background: #16213e;
+            color: #fff;
+            border: 1px solid #1f2f50;
+            border-radius: 5px;
+            margin-bottom: 10px;
+        }
+
+        .stat {
+            margin-bottom: 10px;
+            padding: 8px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 5px;
+        }
+
+        .stat-label {
+            font-size: 11px;
+            color: #aaa;
+            margin-bottom: 3px;
+        }
+
+        .stat-value {
+            font-size: 16px;
+            font-weight: bold;
+            color: #e94560;
+        }
+
+        #imageOpacity {
+            width: 100%;
+        }
+
+        label {
+            font-size: 12px;
+            color: #aaa;
+            display: block;
+            margin: 5px 0;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <div id="canvasContainer">
+            <canvas id="simulationCanvas" width="1200" height="900"></canvas>
+        </div>
+
+        <div id="sidebar">
+            <h1>🍽️ Dining Hall Simulation</h1>
+            <div class="mode-indicator" id="modeIndicator">SETUP MODE</div>
+
+            <!-- SETUP MODE CONTROLS -->
+            <div id="setupControls">
+                <div class="section">
+                    <h3>1. Load Floor Plan Image</h3>
+                    <input type="file" id="imageUpload" accept="image/*">
+                    <label>Image Opacity: <span id="opacityValue">0.6</span></label>
+                    <input type="range" id="imageOpacity" min="0" max="1" step="0.1" value="0.6">
+                </div>
+
+                <div class="section">
+                    <h3>2. Draw on Canvas</h3>
+                    <p class="instructions">Click button, then click & drag on canvas to draw rectangles</p>
+                    <button id="btnEntrance" onclick="setDrawMode('entrance')">Entrance/Exit (Red)</button>
+                    <button id="btnDrinks" onclick="setDrawMode('drinks')">Drinks (Yellow)</button>
+                    <button id="btnIceCream" onclick="setDrawMode('icecream')">Ice Cream (Red)</button>
+                    <button id="btnStirFry" onclick="setDrawMode('stirfry')">Stir Fry (Pink)</button>
+                    <button id="btnTrueBalance" onclick="setDrawMode('truebalance')">True Balance (Purple)</button>
+                    <button id="btnSaladBar" onclick="setDrawMode('saladbar')">Salad Bar (Cyan)</button>
+                    <button id="btnPasta" onclick="setDrawMode('pasta')">Pasta (Blue)</button>
+                    <button id="btnFeatured" onclick="setDrawMode('featured')">Featured Food (Green)</button>
+                    <button id="btnDishReturn" onclick="setDrawMode('dishreturn')">Dish Return (Orange)</button>
+                    <button id="btnTeleport" onclick="setDrawMode('teleport')">Teleport (Dark Green)</button>
+                    <button id="btnWall" onclick="setDrawMode('wall')">Wall/Blocker (Black)</button>
+                    <button id="btnTable" onclick="setDrawMode('table')">Table (Circle)</button>
+                </div>
+
+                <div class="section">
+                    <h3>3. Items Placed</h3>
+                    <div class="item-list" id="itemsList"></div>
+                    <button onclick="clearAll()" style="background: #c0392b; margin-top: 10px;">Clear All</button>
+                </div>
+
+                <button class="go-button" onclick="startSimulation()">▶ START SIMULATION</button>
+            </div>
+
+            <!-- SIMULATION MODE CONTROLS -->
+            <div id="simControls" style="display: none;">
+                <div class="stat">
+                    <div class="stat-label">Active Students</div>
+                    <div class="stat-value" id="studentCount">0</div>
+                </div>
+
+                <div class="stat">
+                    <div class="stat-label">Simulation Time</div>
+                    <div class="stat-value" id="simTime">00:00</div>
+                </div>
+
+                <div class="section">
+                    <label>Arrival Rate: <span id="arrivalRateValue">3.0</span>s</label>
+                    <input type="range" id="arrivalRate" min="0.5" max="10" step="0.5" value="3">
+                </div>
+
+                <div class="section">
+                    <label>Speed: <span id="speedValue">1.0</span>x</label>
+                    <input type="range" id="speedControl" min="0.5" max="3" step="0.5" value="1">
+                </div>
+
+                <div class="section">
+                    <h3>Station Queues</h3>
+                    <div id="queueDisplay"></div>
+                </div>
+
+                <button class="stop-button" onclick="stopSimulation()">⏹ STOP & RESET</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="pathfinding.js"></script>
+    <script src="setup-simulation.js"></script>
+</body>
+</html>
