@@ -15,8 +15,8 @@ floorPlanImage.onerror = () => {
     console.log('Floor plan image failed to load, continuing without it');
 };
 
-// Initialize pathfinder with walls from floor plan
-const pathfinder = new PathFinder(FloorPlanData.walls, FloorPlanData.width, FloorPlanData.height, 15);
+// Initialize pathfinder with walls from floor plan (smaller grid = more accurate)
+const pathfinder = new PathFinder(FloorPlanData.walls, FloorPlanData.width, FloorPlanData.height, 10);
 
 // Dietary preferences
 const DietaryPreference = {
@@ -92,7 +92,7 @@ class Student {
         this.pathIndex = 0;
         this.state = State.ENTERING;
         this.speed = 40 + Math.random() * 30; // pixels per second
-        this.knowsWhatTheyWant = Math.random() > 0.5;
+        this.knowsWhatTheyWant = Math.random() > 0.5; // 50% know what they want, 50% look around first
         this.eatingTimeRemaining = 0;
         this.currentStation = null;
         this.assignedTable = null;

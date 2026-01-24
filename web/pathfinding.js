@@ -18,10 +18,29 @@ class PathFinder {
         for (let y = 0; y < this.gridHeight; y++) {
             grid[y] = [];
             for (let x = 0; x < this.gridWidth; x++) {
-                grid[y][x] = this.isWalkable(x * this.gridSize, y * this.gridSize);
+                grid[y][x] = this.isCellWalkable(x, y);
             }
         }
         return grid;
+    }
+
+    isCellWalkable(gridX, gridY) {
+        // Check if entire grid cell overlaps with any wall
+        const cellLeft = gridX * this.gridSize;
+        const cellTop = gridY * this.gridSize;
+        const cellRight = cellLeft + this.gridSize;
+        const cellBottom = cellTop + this.gridSize;
+
+        for (const wall of this.walls) {
+            // Check if grid cell overlaps with wall
+            if (cellLeft < wall.x + wall.width &&
+                cellRight > wall.x &&
+                cellTop < wall.y + wall.height &&
+                cellBottom > wall.y) {
+                return false; // Cell overlaps with wall
+            }
+        }
+        return true;
     }
 
     isWalkable(x, y) {
