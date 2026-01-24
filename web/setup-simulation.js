@@ -133,32 +133,39 @@ canvas.addEventListener('mousemove', (e) => {
 
     render();
 
-    // Draw preview
-    const dx = x - dragStart.x;
-    const dy = y - dragStart.y;
+    // Draw preview - calculate position same way as final placement to avoid snap
+    const left = Math.min(dragStart.x, x);
+    const top = Math.min(dragStart.y, y);
+    const right = Math.max(dragStart.x, x);
+    const bottom = Math.max(dragStart.y, y);
+    const w = right - left;
+    const h = bottom - top;
 
     ctx.fillStyle = getColorForType(drawMode);
-    ctx.globalAlpha = 0.5;
+    ctx.globalAlpha = 0.6;
 
     if (drawMode === 'table') {
-        // Draw circle preview
+        // Draw circle preview centered
+        const centerX = left + w / 2;
+        const centerY = top + h / 2;
+        const radius = Math.min(w, h) / 2;
         ctx.beginPath();
-        ctx.arc(dragStart.x, dragStart.y, Math.abs(dx) / 2, 0, Math.PI * 2);
+        ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
         ctx.fill();
     } else {
-        // Draw rectangle preview
-        ctx.fillRect(dragStart.x, dragStart.y, dx, dy);
+        // Draw rectangle preview - NOW MATCHES FINAL POSITION!
+        ctx.fillRect(left, top, w, h);
     }
 
     ctx.globalAlpha = 1.0;
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(dragStart.x, dragStart.y, dx, dy);
+    ctx.strokeStyle = '#0f0'; // Green outline so you see it clearly
+    ctx.lineWidth = 3;
+    ctx.strokeRect(left, top, w, h);
 
-    // Show size while drawing
-    ctx.fillStyle = '#e94560';
-    ctx.font = '14px Arial';
-    ctx.fillText(`Size: ${Math.abs(dx)} x ${Math.abs(dy)}`, 10, 20);
+    // Show size while drawing - bigger and brighter
+    ctx.fillStyle = '#0f0';
+    ctx.font = 'bold 18px Arial';
+    ctx.fillText(`${w} x ${h}`, left + 5, top - 5);
 });
 
 canvas.addEventListener('mouseup', (e) => {
