@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Floor Plan Editor</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            font-family: Arial, sans-serif;
+            background: #1a1a2e;
+            color: #fff;
+        }
+
+        h1 {
+            margin-bottom: 10px;
+        }
+
+        #container {
+            display: flex;
+            gap: 20px;
+        }
+
+        #canvasContainer {
+            position: relative;
+        }
+
+        canvas {
+            border: 2px solid #0f3460;
+            cursor: crosshair;
+            background: #000;
+        }
+
+        #sidebar {
+            width: 300px;
+            background: #16213e;
+            padding: 20px;
+            border-radius: 8px;
+            max-height: 900px;
+            overflow-y: auto;
+        }
+
+        .tool-section {
+            margin-bottom: 20px;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 5px;
+        }
+
+        .tool-section h3 {
+            margin-top: 0;
+            color: #e94560;
+        }
+
+        button {
+            width: 100%;
+            padding: 10px;
+            margin: 5px 0;
+            background: #0f3460;
+            color: #fff;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        button:hover {
+            background: #16213e;
+        }
+
+        button.active {
+            background: #e94560;
+        }
+
+        input[type="text"], input[type="number"] {
+            width: 100%;
+            padding: 8px;
+            margin: 5px 0;
+            background: #0f3460;
+            border: 1px solid #16213e;
+            color: #fff;
+            border-radius: 3px;
+        }
+
+        label {
+            display: block;
+            margin-top: 10px;
+            font-size: 12px;
+            color: #aaa;
+        }
+
+        #exportOutput {
+            width: 100%;
+            height: 200px;
+            background: #0f1923;
+            color: #0f0;
+            font-family: monospace;
+            font-size: 11px;
+            padding: 10px;
+            border: 1px solid #0f3460;
+            border-radius: 5px;
+            resize: vertical;
+        }
+
+        .station-item {
+            background: rgba(255, 255, 255, 0.08);
+            padding: 8px;
+            margin: 5px 0;
+            border-radius: 3px;
+            font-size: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .delete-btn {
+            padding: 3px 8px;
+            background: #e94560;
+            width: auto;
+            margin: 0;
+        }
+
+        .instructions {
+            font-size: 12px;
+            color: #aaa;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎨 Floor Plan Editor</h1>
+    <p class="instructions">Click to place stations, drag to position walls. Your floor plan image will be shown as reference.</p>
+
+    <div id="container">
+        <div id="canvasContainer">
+            <canvas id="editorCanvas" width="1200" height="900"></canvas>
+        </div>
+
+        <div id="sidebar">
+            <div class="tool-section">
+                <h3>1. Load Floor Plan</h3>
+                <input type="file" id="imageUpload" accept="image/*">
+                <label>Or use existing:</label>
+                <button onclick="loadExistingImage()">Load assets/floorplan.png</button>
+            </div>
+
+            <div class="tool-section">
+                <h3>2. Place Stations</h3>
+                <button id="btnEntrance" onclick="setMode('entrance')">Place Entrance/Exit</button>
+                <button id="btnDrinks" onclick="setMode('drinks')">Place Drinks (Yellow)</button>
+                <button id="btnIceCream" onclick="setMode('icecream')">Place Ice Cream (Red)</button>
+                <button id="btnStirFry" onclick="setMode('stirfry')">Place Stir Fry (Pink)</button>
+                <button id="btnTrueBalance" onclick="setMode('truebalance')">Place True Balance (Purple)</button>
+                <button id="btnSaladBar" onclick="setMode('saladbar')">Place Salad Bar (Cyan)</button>
+                <button id="btnPasta" onclick="setMode('pasta')">Place Pasta (Blue)</button>
+                <button id="btnFeatured" onclick="setMode('featured')">Place Featured Food (Green)</button>
+                <button id="btnDishReturn" onclick="setMode('dishreturn')">Place Dish Return (Orange)</button>
+                <button id="btnTeleport" onclick="setMode('teleport')">Place Teleport (Dark Green)</button>
+                <button id="btnWall" onclick="setMode('wall')">Draw Wall (Black)</button>
+            </div>
+
+            <div class="tool-section">
+                <h3>3. Current Items</h3>
+                <div id="itemsList"></div>
+            </div>
+
+            <div class="tool-section">
+                <h3>4. Export</h3>
+                <button onclick="exportData()">Generate Code</button>
+                <textarea id="exportOutput" placeholder="Click 'Generate Code' to export..."></textarea>
+                <button onclick="copyToClipboard()">Copy to Clipboard</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('editorCanvas');
+        const ctx = canvas.getContext('2d');
+
+        let floorPlanImg = null;
+        let currentMode = null;
+        let items = [];
+        let dragStart = null;
+        let selectedItem = null;
+
+        // Load image
+        document.getElementById('imageUpload').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    floorPlanImg = new Image();
+                    floorPlanImg.onload = () => render();
+                    floorPlanImg.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        function loadExistingImage() {
+            floorPlanImg = new Image();
+            floorPlanImg.onload = () => render();
+            floorPlanImg.src = '../assets/floorplan.png';
+        }
+
+        function setMode(mode) {
+            currentMode = mode;
+            document.querySelectorAll('button[id^="btn"]').forEach(btn => btn.classList.remove('active'));
+            document.getElementById('btn' + mode.charAt(0).toUpperCase() + mode.slice(1).replace(/([A-Z])/g, (match) => match)).classList.add('active');
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            if (currentMode === 'wall') {
+                dragStart = { x, y };
+            } else if (currentMode) {
+                // Place station/entrance
+                const item = {
+                    type: currentMode,
+                    x: Math.round(x),
+                    y: Math.round(y),
+                    width: getDefaultWidth(currentMode),
+                    height: getDefaultHeight(currentMode)
+                };
+                items.push(item);
+                updateItemsList();
+                render();
+            } else {
+                // Check if clicking on existing item to drag
+                selectedItem = findItemAt(x, y);
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            if (dragStart && currentMode === 'wall') {
+                const rect = canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                render();
+                // Draw preview
+                ctx.strokeStyle = '#fff';
+                ctx.strokeRect(dragStart.x, dragStart.y, x - dragStart.x, y - dragStart.y);
+            } else if (selectedItem) {
+                const rect = canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                selectedItem.x = Math.round(x);
+                selectedItem.y = Math.round(y);
+                updateItemsList();
+                render();
+            }
+        });
+
+        canvas.addEventListener('mouseup', (e) => {
+            if (dragStart && currentMode === 'wall') {
+                const rect = canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+
+                items.push({
+                    type: 'wall',
+                    x: Math.round(Math.min(dragStart.x, x)),
+                    y: Math.round(Math.min(dragStart.y, y)),
+                    width: Math.round(Math.abs(x - dragStart.x)),
+                    height: Math.round(Math.abs(y - dragStart.y))
+                });
+                dragStart = null;
+                updateItemsList();
+                render();
+            }
+            selectedItem = null;
+        });
+
+        function findItemAt(x, y) {
+            for (let item of items) {
+                if (x >= item.x - item.width/2 && x <= item.x + item.width/2 &&
+                    y >= item.y - item.height/2 && y <= item.y + item.height/2) {
+                    return item;
+                }
+            }
+            return null;
+        }
+
+        function getDefaultWidth(type) {
+            if (type === 'entrance') return 80;
+            if (type === 'teleport') return 30;
+            if (type === 'icecream') return 30;
+            if (type === 'drinks') return 50;
+            return 60;
+        }
+
+        function getDefaultHeight(type) {
+            if (type === 'entrance') return 40;
+            if (type === 'teleport') return 30;
+            if (type === 'icecream') return 25;
+            if (type === 'drinks') return 30;
+            return 35;
+        }
+
+        function getColor(type) {
+            const colors = {
+                'entrance': 'rgba(255, 100, 100, 0.6)',
+                'drinks': '#FFFF00',
+                'icecream': '#FF6B6B',
+                'stirfry': '#FFB6D9',
+                'truebalance': '#B19CD9',
+                'saladbar': '#87CEEB',
+                'pasta': '#4169E1',
+                'featured': '#90EE90',
+                'dishreturn': '#FFA500',
+                'teleport': 'rgba(0, 128, 64, 0.6)',
+                'wall': '#000'
+            };
+            return colors[type] || '#fff';
+        }
+
+        function render() {
+            ctx.fillStyle = '#333';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw floor plan
+            if (floorPlanImg) {
+                ctx.globalAlpha = 0.5;
+                ctx.drawImage(floorPlanImg, 0, 0, canvas.width, canvas.height);
+                ctx.globalAlpha = 1.0;
+            }
+
+            // Draw items
+            items.forEach(item => {
+                ctx.fillStyle = getColor(item.type);
+                ctx.fillRect(item.x - item.width/2, item.y - item.height/2, item.width, item.height);
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(item.x - item.width/2, item.y - item.height/2, item.width, item.height);
+
+                // Label
+                ctx.fillStyle = '#fff';
+                ctx.font = '10px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(item.type, item.x, item.y + 4);
+            });
+        }
+
+        function updateItemsList() {
+            const list = document.getElementById('itemsList');
+            list.innerHTML = items.map((item, idx) => `
+                <div class="station-item">
+                    <span>${item.type} (${item.x}, ${item.y})</span>
+                    <button class="delete-btn" onclick="deleteItem(${idx})">×</button>
+                </div>
+            `).join('');
+        }
+
+        function deleteItem(idx) {
+            items.splice(idx, 1);
+            updateItemsList();
+            render();
+        }
+
+        function exportData() {
+            const stations = items.filter(i => !['entrance', 'wall', 'teleport'].includes(i.type));
+            const walls = items.filter(i => i.type === 'wall');
+            const teleports = items.filter(i => i.type === 'teleport');
+            const entrance = items.find(i => i.type === 'entrance');
+
+            let output = `// Generated by Floor Plan Editor\n\n`;
+            output += `entrance: { x: ${entrance ? entrance.x : 0}, y: ${entrance ? entrance.y : 0} },\n`;
+            output += `exit: { x: ${entrance ? entrance.x : 0}, y: ${entrance ? entrance.y : 0} },\n\n`;
+
+            output += `teleportZones: [\n`;
+            teleports.forEach(t => {
+                output += `    { x: ${t.x}, y: ${t.y}, width: ${t.width}, height: ${t.height} },\n`;
+            });
+            output += `],\n\n`;
+
+            output += `stations: [\n`;
+            stations.forEach(s => {
+                const typeNames = {
+                    'drinks': 'Drinks',
+                    'icecream': 'Ice Cream',
+                    'stirfry': 'Stir Fry',
+                    'truebalance': 'True Balance',
+                    'saladbar': 'Salad Bar',
+                    'pasta': 'Pasta',
+                    'featured': 'Featured Food',
+                    'dishreturn': 'Dish Return'
+                };
+                output += `    {\n`;
+                output += `        type: '${typeNames[s.type]}',\n`;
+                output += `        x: ${s.x},\n`;
+                output += `        y: ${s.y},\n`;
+                output += `        width: ${s.width},\n`;
+                output += `        height: ${s.height},\n`;
+                output += `        color: '${getColor(s.type)}',\n`;
+                output += `        serviceTime: 20\n`;
+                output += `    },\n`;
+            });
+            output += `],\n\n`;
+
+            output += `walls: [\n`;
+            walls.forEach(w => {
+                output += `    { x: ${w.x}, y: ${w.y}, width: ${w.width}, height: ${w.height} },\n`;
+            });
+            output += `],\n`;
+
+            document.getElementById('exportOutput').value = output;
+        }
+
+        function copyToClipboard() {
+            const output = document.getElementById('exportOutput');
+            output.select();
+            document.execCommand('copy');
+            alert('Copied to clipboard! Paste this into web/floorplan-data.js');
+        }
+
+        render();
+    </script>
+</body>
+</html>
