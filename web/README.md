@@ -1,74 +1,26 @@
-# Dining Hall Simulation - Web Version
+# Web app
 
-## 🚀 Quick Start
-
-### Option 1: Open Directly in Browser (Easiest!)
-
-1. Simply open `index.html` in any modern web browser
-2. That's it! The simulation will start immediately
-
-### Option 2: Run with Python Server
+Open `index.html` in any modern browser. If your browser blocks the floorplan
+image when opening the file directly, serve the repo instead:
 
 ```bash
-# Navigate to the web directory
-cd web
-
-# Python 3
-python3 -m http.server 8000
-
-# Then open: http://localhost:8000
+python3 -m http.server           # from the repo root
+# then visit http://localhost:8000/web/
 ```
 
-### Option 3: Use VS Code Live Server
+Everything is vanilla JS drawn on a single canvas — no build step. Script load
+order matters and is defined in `index.html`:
 
-1. Install "Live Server" extension in VS Code
-2. Right-click `index.html`
-3. Select "Open with Live Server"
+| file | role |
+|---|---|
+| `js/util.js` | math / geometry / random helpers |
+| `js/layout.js` | layout schema, default traced layout, persistence (localStorage + JSON import/export) |
+| `js/nav.js` | walkability grid rasterized from the layout, A* with string-pulling |
+| `js/sim.js` | the agent engine: arrivals, student state machine, queues, seats, stats, heatmap |
+| `js/render.js` | world rendering + overlays |
+| `js/editor.js` | edit-mode tools, hit-testing, properties panel |
+| `js/app.js` | bootstrap, main loop, UI wiring, charts, arrivals editor, CSV import |
 
-## 🎮 Controls
-
-- **Arrival Rate Slider**: Adjust how often students enter (0.5 - 10 seconds)
-- **Simulation Speed**: Speed up the simulation (0.5x - 3x)
-- Watch in real-time as colored dots (students) flow through the dining hall!
-
-## 📊 What You'll See
-
-### Left Side (Canvas)
-- **Colored dots** = Students moving around
-  - 🟢 Green = Vegan
-  - 🟢 Light Green = Vegetarian
-  - 🟠 Orange = Allergy-Conscious
-  - 🔵 Blue = Omnivore
-- **Colored rectangles** = Food stations
-- **"X" marks on dots** = Students eating at tables
-- **Numbers** = Queue lengths at stations
-
-### Right Side (Dashboard)
-- Active student count
-- Simulation time
-- Real-time queue lengths at each station
-- Interactive controls
-
-## 🌐 GitHub Pages Deployment
-
-To host this on GitHub Pages:
-
-1. Push the `web` folder to your repo
-2. Go to Settings → Pages
-3. Select the branch and `/web` folder
-4. Your simulation will be live at: `https://yourusername.github.io/commons_project/`
-
-## 💡 Tips
-
-- **See bottlenecks**: Lower arrival rate to 0.5s and watch queues build up
-- **Fast forward**: Increase simulation speed to 3x
-- **Peak hours**: Set arrival rate low (0.5-1s) to simulate lunch rush
-
-## 🔧 Technical Details
-
-- Pure HTML5 Canvas + Vanilla JavaScript
-- No dependencies or build process needed
-- 60 FPS animation
-- Responsive agent-based simulation
-
-Enjoy watching your dining hall come to life! 🍽️
+World coordinates are floorplan-image pixels. `world.pxPerMeter` converts to
+real units — walk speed, queue spacing, seat spacing, agent radius, and the nav
+grid cell size all derive from it.
