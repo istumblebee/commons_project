@@ -6,11 +6,19 @@ dependencies; all data stays in your browser's localStorage.
 
 ## What it does that the spreadsheet couldn't
 
-**Everything derived is now automatic.** You enter your LP after the match and
-the opponent — the app computes the LP gain/loss, your rank (full Rookie→Master
-LP table), promotions/demotions, and the first-to-2 set score that the sheet's
-"Series Wins / Series Losses" columns tracked by hand. Match numbers and dates
-fill themselves in.
+**Everything derived is now automatic.** You set your LP once, then per match
+just enter the change the game shows — wins add, losses subtract, and the
+running total, your rank (full Rookie→Master LP table), promotions/demotions,
+and the first-to-2 set scores are all derived. The auto-computed "new total" is
+editable if it ever drifts. Match numbers and dates fill themselves in.
+
+**Knows the whole ladder lifecycle:**
+
+- **Placements** — a fresh start begins in placement mode: log W/L only for the
+  first 10 matches (SF6 hides LP), then enter your placed LP once and continue.
+- **Master Rate** — crossing 25,000 LP flags "YOU HIT MASTER" and switches
+  tracking to MR (starting at 1500): MR gets its own over-time chart,
+  Master-aware rank labels, and MR-scaled opponent-strength buckets.
 
 **Analytics the sheet had no way to show:**
 

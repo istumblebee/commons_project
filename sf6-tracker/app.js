@@ -118,7 +118,18 @@ function parseSeed() {
 }
 
 /* ---------- derived data ---------- */
-const lpAfter = m => m.lpBefore + m.delta;
+// A match is either a placement (first 10, no LP shown), an LP match, or —
+// after hitting Master at 25,000 LP — a Master Rate (MR) match.
+const lpAfter = m => (m.placement || m.lpBefore == null) ? null : m.lpBefore + m.delta;
+const trackOf = m => m.track || 'lp';
+// Latest known ladder position: {track:'lp'|'mr', value} from the last non-placement match
+function currentStatus() {
+  for (let i = db.matches.length - 1; i >= 0; i--) {
+    const m = db.matches[i];
+    if (!m.placement) return { track: trackOf(m), value: lpAfter(m) };
+  }
+  return null;
+}
 
 // Group consecutive matches vs the same opponent into first-to-2 sets.
 // A same-character opponent with an LP jump > 200 counts as a new opponent.
@@ -165,12 +176,18 @@ function sessionsOf(ms) {
     if (!map.has(m.date)) map.set(m.date, []);
     map.get(m.date).push(m);
   }
-  return [...map.entries()].map(([date, list]) => ({
-    date, ...record(list), net: list.reduce((a, m) => a + m.delta, 0),
-    endLP: lpAfter(list[list.length - 1]),
-  }));
+  return [...map.entries()].map(([date, list]) => {
+    const ranked = list.filter(m => !m.placement);
+    const lastRanked = ranked[ranked.length - 1];
+    return {
+      date, ...record(list),
+      netLP: ranked.filter(m => trackOf(m) === 'lp').reduce((a, m) => a + m.delta, 0),
+      netMR: ranked.filter(m => trackOf(m) === 'mr').reduce((a, m) => a + m.delta, 0),
+      end: lastRanked ? { track: trackOf(lastRanked), value: lpAfter(lastRanked) } : null,
+    };
+  });
 }
-const deltaMismatch = m => (m.result === 'W' && m.delta < 0) || (m.result === 'L' && m.delta > 0);
+const deltaMismatch = m => !m.placement && ((m.result === 'W' && m.delta < 0) || (m.result === 'L' && m.delta > 0));
 
 /* ---------- tooltip ---------- */
 const ttEl = document.getElementById('tooltip');
@@ -247,9 +264,9 @@ function barPath(x0, x1, y, hgt, r = 4) {
 }
 
 /* ---------- LP line chart ---------- */
-function drawLPChart(host, ms) {
+function drawLPChart(host, ms, { mr = false } = {}) {
   host.innerHTML = '';
-  if (ms.length < 2) return emptyNote(host, 'Log a couple of matches to see your LP curve.');
+  if (ms.length < 2) return emptyNote(host, `Log a couple of ${mr ? 'Master' : ''} matches to see your ${mr ? 'MR' : 'LP'} curve.`);
   const W = Math.max(320, host.clientWidth), H = 300;
   const M = { t: 16, r: 70, b: 34, l: 52 };
   const pts = ms.map((m, i) => ({ i, v: lpAfter(m), m }));
@@ -265,8 +282,12 @@ function drawLPChart(host, ms) {
     svg.append(s('line', { x1: M.l, x2: W - M.r, y1: Y(v), y2: Y(v), stroke: cssVar('--grid'), 'stroke-width': 1 }));
     svg.append(s('text', { x: M.l - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: cssVar('--muted') }, fmt(v)));
   }
-  // rank division floors inside the window
-  for (const f of rankFloors()) if (f.lp > lo && f.lp < hi) {
+  // rank division floors inside the window (LP), or the MR starting line (Master).
+  // On a wide window, per-division labels would collide — keep tier starts only.
+  let guides = mr ? [{ lp: 1500, name: 'MR start' }] : rankFloors();
+  if (!mr && guides.filter(f => f.lp > lo && f.lp < hi).length > 8)
+    guides = guides.filter(f => / 1$|Master/.test(f.name));
+  for (const f of guides) if (f.lp > lo && f.lp < hi) {
     svg.append(s('line', { x1: M.l, x2: W - M.r, y1: Y(f.lp), y2: Y(f.lp), stroke: cssVar('--axis'), 'stroke-width': 1 }));
     svg.append(s('text', { x: W - M.r + 6, y: Y(f.lp) + 4, 'font-size': 11, fill: cssVar('--muted') }, f.name));
   }
@@ -309,7 +330,7 @@ function drawLPChart(host, ms) {
     showTT(evt, [
       ttTitle(`Match ${p.m.num} · ${shortDate(p.m.date)}`),
       ttRow('Result', p.m.result === 'W' ? 'Win' : 'Loss'),
-      ttRow('LP', `${fmt(p.v)} (${p.m.delta >= 0 ? '+' : ''}${p.m.delta})`),
+      ttRow(mr ? 'MR' : 'LP', `${fmt(p.v)} (${p.m.delta >= 0 ? '+' : ''}${p.m.delta})`),
       ttRow('Opponent', `${p.m.oppChar}${p.m.oppLP ? ' · ' + fmt(p.m.oppLP) : ''}`),
     ]);
   });
@@ -459,9 +480,15 @@ function chipGroup(options, initial, onPick, { small = false, allowNone = true }
 /* ---------- LOG TAB ---------- */
 let logDraft = null, editId = null;
 function freshDraft() {
-  const last = db.matches[db.matches.length - 1];
+  const st = currentStatus();
+  const placements = db.matches.filter(m => m.placement).length;
+  // hit 25,000 LP → the ladder switches to Master Rate, which starts at 1500
+  const track = st && (st.track === 'mr' || st.value >= 25000) ? 'mr' : 'lp';
+  const before = st ? (track === 'mr' && st.track === 'lp' ? 1500 : st.value) : '';
   return {
-    date: todayISO(), result: null, lpBefore: last ? lpAfter(last) : '', lpAfterVal: '',
+    date: todayISO(), result: null,
+    placement: !st && placements < 10, track,
+    before, change: '', total: '', lastEdited: 'change',
     oppChar: null, oppLP: '', newChallenger: false, rounds: [null, null, null],
     modern: false, note: '',
   };
@@ -478,26 +505,53 @@ function renderLog() {
   pane.innerHTML = '';
   if (!logDraft) logDraft = freshDraft();
   const d = logDraft;
+  const placements = db.matches.filter(m => m.placement).length;
+  const unit = () => d.track === 'mr' ? 'MR' : 'LP';
 
-  const deltaHint = h('div', { class: 'hint' });
-  const updateDeltaHint = () => {
-    const before = parseInt(d.lpBefore), after = parseInt(d.lpAfterVal);
-    if (isNaN(before) || isNaN(after)) { deltaHint.textContent = 'LP change: —'; deltaHint.className = 'hint'; return; }
-    const delta = after - before;
-    const rb = rankOf(before), ra = rankOf(after);
-    let msg = `LP change: ${delta >= 0 ? '+' : ''}${delta} · rank: ${ra ? ra.name : '—'}`;
+  const hint = h('div', { class: 'hint' });
+  const updateHint = () => {
+    if (d.placement) {
+      hint.textContent = `Placement match ${Math.min(placements + 1, 10)} of 10 — SF6 hides LP until placements finish. When the game places you, turn the placement chip off and enter your placed LP as "LP before".`;
+      hint.className = 'hint';
+      return;
+    }
+    const before = parseInt(d.before), t = parseInt(d.total);
+    if (isNaN(before) || isNaN(t)) { hint.textContent = 'Wins add, losses subtract — just enter the change the game shows.'; hint.className = 'hint'; return; }
+    const delta = t - before;
+    let msg = `${fmt(before)} → ${fmt(t)} ${unit()} (${delta >= 0 ? '+' : ''}${delta})`;
     let cls = 'hint';
-    if (ra && rb && ra.floor > rb.floor) { msg += ` · PROMOTION to ${ra.name}!`; cls = 'hint ok'; }
-    if (ra && rb && ra.floor < rb.floor) { msg += ` · demoted to ${ra.name}`; cls = 'hint warn'; }
-    if (d.result === 'W' && delta < 0 || d.result === 'L' && delta > 0) { msg += ' · result and LP change disagree — double-check'; cls = 'hint warn'; }
-    deltaHint.textContent = msg; deltaHint.className = cls;
+    if (d.track === 'lp') {
+      const rb = rankOf(before), ra = rankOf(t);
+      msg += ` · ${ra.name}`;
+      if (before < 25000 && t >= 25000) { msg += ' — YOU HIT MASTER! Next match switches to Master Rate (MR starts at 1500)'; cls = 'hint ok'; }
+      else if (ra.floor > rb.floor) { msg += ` · PROMOTION to ${ra.name}!`; cls = 'hint ok'; }
+      else if (ra.floor < rb.floor) { msg += ` · demoted to ${ra.name}`; cls = 'hint warn'; }
+    }
+    if ((d.result === 'W' && delta < 0) || (d.result === 'L' && delta > 0)) { msg += ' · result and change disagree — double-check'; cls = 'hint warn'; }
+    hint.textContent = msg; hint.className = cls;
   };
 
-  const lpBeforeInput = h('input', { type: 'number', value: d.lpBefore, placeholder: 'e.g. 21183',
-    oninput: e => { d.lpBefore = e.target.value; updateDeltaHint(); } });
-  const lpAfterInput = h('input', { type: 'number', value: d.lpAfterVal, placeholder: 'LP shown after the match',
-    oninput: e => { d.lpAfterVal = e.target.value; updateDeltaHint(); } });
-  const oppLPInput = h('input', { type: 'number', value: d.oppLP, placeholder: 'opponent LP',
+  const beforeInput = h('input', { type: 'number', value: d.before, placeholder: d.track === 'mr' ? 'e.g. 1500' : 'e.g. 21183',
+    oninput: e => { d.before = e.target.value; sync(d.lastEdited); } });
+  const changeInput = h('input', { type: 'number', min: 0, value: d.change, placeholder: 'e.g. 55',
+    oninput: e => { d.change = e.target.value; d.lastEdited = 'change'; sync('change'); } });
+  const totalInput = h('input', { type: 'number', value: d.total, placeholder: 'auto',
+    oninput: e => { d.total = e.target.value; d.lastEdited = 'total'; sync('total'); } });
+  function sync(from) {
+    const before = parseInt(d.before);
+    if (from === 'change') {
+      const mag = Math.abs(parseInt(d.change));
+      if (!isNaN(before) && !isNaN(mag) && d.result) {
+        d.total = String(before + (d.result === 'W' ? mag : -mag));
+        totalInput.value = d.total;
+      }
+    } else {
+      const t = parseInt(d.total);
+      if (!isNaN(before) && !isNaN(t)) { d.change = String(Math.abs(t - before)); changeInput.value = d.change; }
+    }
+    updateHint();
+  }
+  const oppLPInput = h('input', { type: 'number', value: d.oppLP, placeholder: d.track === 'mr' ? 'opponent MR' : 'opponent LP',
     oninput: e => { d.oppLP = e.target.value; } });
   const noteInput = h('input', { type: 'text', value: d.note, placeholder: 'anything worth remembering…',
     oninput: e => { d.note = e.target.value; } });
@@ -508,8 +562,21 @@ function renderLog() {
   function pickResult(r) {
     d.result = r;
     winBtn.classList.toggle('sel', r === 'W'); lossBtn.classList.toggle('sel', r === 'L');
-    updateDeltaHint();
+    sync(d.lastEdited);
   }
+
+  const placementChip = chipGroup([`Placement match (${Math.min(placements + 1, 10)}/10)`],
+    d.placement ? `Placement match (${Math.min(placements + 1, 10)}/10)` : null,
+    v => { d.placement = !!v; renderLog(); }, { small: true });
+  const showTrack = d.track === 'mr' || db.matches.some(m => trackOf(m) === 'mr') ||
+    (currentStatus() && currentStatus().track === 'lp' && currentStatus().value >= 25000);
+  const trackChips = showTrack && !d.placement ? chipGroup(['LP', 'MR (Master)'],
+    d.track === 'mr' ? 'MR (Master)' : 'LP',
+    v => {
+      d.track = v === 'MR (Master)' ? 'mr' : 'lp';
+      if (d.track === 'mr' && d.before === '') d.before = 1500;
+      renderLog();
+    }, { small: true, allowNone: false }) : null;
 
   const charChips = chipGroup(charOptions(), d.oppChar, v => { d.oppChar = v; }, { small: true });
   const ncChip = chipGroup(['New Challenger (LP hidden)'], d.newChallenger ? 'New Challenger (LP hidden)' : null,
@@ -524,18 +591,32 @@ function renderLog() {
   const saveMsg = h('div', { class: 'hint' });
   const saveBtn = h('button', { class: 'btn primary', onclick: () => {
     if (!d.result) return saveMsg.textContent = 'Pick Win or Loss first.';
-    const before = parseInt(d.lpBefore), after = parseInt(d.lpAfterVal);
-    if (isNaN(before) || isNaN(after)) return saveMsg.textContent = 'Enter your LP before and after the match.';
     if (!d.oppChar) return saveMsg.textContent = 'Pick the opponent character.';
-    const rec = {
+    const base = {
       id: editId || uid(),
       num: editId ? db.matches.find(m => m.id === editId).num : (db.matches.reduce((a, m) => Math.max(a, m.num), 0) + 1),
-      date: d.date, result: d.result, lpBefore: before, delta: after - before,
+      date: d.date, result: d.result,
       rounds: d.rounds.filter(x => x != null).map(String),
       oppLP: d.newChallenger || d.oppLP === '' ? null : parseInt(d.oppLP),
       newChallenger: d.newChallenger, oppChar: d.oppChar,
       note: [d.note.trim(), d.modern ? 'Modern Controls' : ''].filter(Boolean).join(' · '),
     };
+    let rec;
+    if (d.placement) {
+      rec = { ...base, placement: true, track: 'lp', lpBefore: null, delta: null };
+    } else {
+      const before = parseInt(d.before);
+      if (isNaN(before)) return saveMsg.textContent = `Enter your ${unit()} before the match (your placed LP if placements just finished).`;
+      let delta;
+      const t = parseInt(d.total);
+      if (d.lastEdited === 'total' && !isNaN(t)) delta = t - before;
+      else {
+        const mag = Math.abs(parseInt(d.change));
+        if (isNaN(mag)) return saveMsg.textContent = `Enter the ${unit()} change the game showed.`;
+        delta = d.result === 'W' ? mag : -mag;
+      }
+      rec = { ...base, placement: false, track: d.track, lpBefore: before, delta };
+    }
     if (editId) {
       const i = db.matches.findIndex(m => m.id === editId);
       db.matches[i] = rec; editId = null;
@@ -561,15 +642,17 @@ function renderLog() {
   pane.append(
     h('div', { class: 'card' },
       h('h3', {}, editId ? `Editing match #${db.matches.find(m => m.id === editId)?.num}` : 'Log a match'),
-      h('p', { class: 'sub' }, 'Everything the spreadsheet made you compute — LP change, rank, promotions, set score — is now automatic.'),
+      h('p', { class: 'sub' }, 'Wins add, losses subtract — you only type the change the game shows. Rank, promotions, Master Rate, and set scores are derived.'),
       h('div', { style: 'display:flex;flex-direction:column;gap:14px' },
         h('div', { class: 'wl-row' }, winBtn, lossBtn),
+        h('div', { class: 'chip-row' }, placementChip, trackChips),
         h('div', { class: 'form-grid' },
           h('div', { class: 'field' }, h('span', {}, 'Date'), dateInput),
-          h('div', { class: 'field' }, h('span', {}, 'Your LP before'), lpBeforeInput),
-          h('div', { class: 'field' }, h('span', {}, 'Your LP after'), lpAfterInput),
-          h('div', { class: 'field' }, h('span', {}, 'Opponent LP'), oppLPInput)),
-        deltaHint,
+          !d.placement && h('div', { class: 'field' }, h('span', {}, `Your ${unit()} before`), beforeInput),
+          !d.placement && h('div', { class: 'field' }, h('span', {}, `${unit()} change this match`), changeInput),
+          !d.placement && h('div', { class: 'field' }, h('span', {}, 'New total (auto — fix if drifted)'), totalInput),
+          h('div', { class: 'field' }, h('span', {}, d.track === 'mr' ? 'Opponent MR' : 'Opponent LP'), oppLPInput)),
+        hint,
         h('div', { class: 'field' }, h('span', {}, 'Opponent character (your most-faced first)'), charChips),
         h('div', { class: 'chip-row' }, ncChip, modernChip),
         h('div', { class: 'field' },
@@ -578,7 +661,7 @@ function renderLog() {
         h('div', { class: 'field' }, h('span', {}, 'Notes'), noteInput),
         h('div', { class: 'btn-row' }, saveBtn, cancelEdit, rematchBtn, saveMsg))),
     recentCard());
-  updateDeltaHint();
+  updateHint();
 }
 let lastSaved = null;
 
@@ -595,7 +678,8 @@ function recentCard() {
         h('span', { class: `badge ${m.result}` }, m.result),
         h('span', { class: 'who' }, `#${m.num} vs ${m.oppChar}${setTxt}`),
         m.note ? h('span', { class: 'note-cell' }, m.note) : null,
-        h('span', { class: 'lp' }, `${fmt(lpAfter(m))} (${m.delta >= 0 ? '+' : ''}${m.delta})`),
+        h('span', { class: 'lp' }, m.placement ? 'placement' :
+          `${fmt(lpAfter(m))}${trackOf(m) === 'mr' ? ' MR' : ''} (${m.delta >= 0 ? '+' : ''}${m.delta})`),
         h('button', { class: 'rowbtn', title: 'Delete', onclick: () => {
           if (confirm(`Delete match #${m.num} vs ${m.oppChar}?`)) {
             db.matches = db.matches.filter(x => x.id !== m.id); saveDB(); renderAll();
@@ -629,21 +713,28 @@ function renderDash() {
   // KPIs
   const rec = record(ms);
   const stk = streakOf(ms);
-  const curLP = lpAfter(all[all.length - 1]);
-  const rank = rankOf(curLP);
-  const net = ms.reduce((a, m) => a + m.delta, 0);
-  const sets = [...new Set(ms.map(m => m._set))].filter(st => st.closed);
-  const setW = sets.filter(st => st.wins === 2).length;
-  const progress = rank.next ? Math.max(0, Math.min(1, (curLP - rank.floor) / (rank.next - rank.floor))) : 1;
+  const st = currentStatus();
+  const ranked = ms.filter(m => !m.placement);
+  const lpMs = ranked.filter(m => trackOf(m) === 'lp');
+  const mrMs = ranked.filter(m => trackOf(m) === 'mr');
+  const net = st ? ranked.filter(m => trackOf(m) === st.track).reduce((a, m) => a + m.delta, 0) : 0;
+  const sets = [...new Set(ms.map(m => m._set))].filter(sx => sx.closed);
+  const setW = sets.filter(sx => sx.wins === 2).length;
+  const placements = db.matches.filter(m => m.placement).length;
+  const rank = st && st.track === 'lp' ? rankOf(st.value) : null;
+  const progress = rank ? (rank.next ? Math.max(0, Math.min(1, (st.value - rank.floor) / (rank.next - rank.floor))) : 1) : 1;
 
   pane.append(h('div', { class: 'kpis' },
-    h('div', { class: 'kpi' }, h('div', { class: 'k-label' }, 'Current LP'),
-      h('div', { class: 'k-value' }, fmt(curLP)),
-      h('div', { class: `k-delta ${net > 0 ? 'up' : net < 0 ? 'down' : ''}` }, `${net >= 0 ? '+' : ''}${fmt(net)} ${dashFilter === 'all' ? 'lifetime' : 'this session'}`)),
+    st ? h('div', { class: 'kpi' }, h('div', { class: 'k-label' }, st.track === 'mr' ? 'Current MR' : 'Current LP'),
+      h('div', { class: 'k-value' }, fmt(st.value)),
+      h('div', { class: `k-delta ${net > 0 ? 'up' : net < 0 ? 'down' : ''}` }, `${net >= 0 ? '+' : ''}${fmt(net)} ${dashFilter === 'all' ? 'lifetime' : 'this session'}`))
+    : h('div', { class: 'kpi' }, h('div', { class: 'k-label' }, 'Placements'),
+      h('div', { class: 'k-value' }, `${Math.min(placements, 10)}/10`),
+      h('div', { class: 'k-delta' }, 'LP starts once the game places you')),
     h('div', { class: 'kpi' }, h('div', { class: 'k-label' }, 'Rank'),
-      h('div', { class: 'k-value' }, rank.name),
-      h('div', { class: 'k-delta' }, rank.next ? `${fmt(rank.next - curLP)} LP to next` : 'top of the ladder'),
-      h('div', { class: 'meter' }, h('div', { style: `width:${(progress * 100).toFixed(0)}%` }))),
+      h('div', { class: 'k-value' }, st ? (st.track === 'mr' ? 'Master' : rank.name) : 'Unranked'),
+      h('div', { class: 'k-delta' }, st ? (st.track === 'mr' ? 'Master Rate replaces LP' : `${fmt(rank.next - st.value)} LP to ${rank.next === 25000 ? 'MASTER' : 'next'}`) : 'finish placements'),
+      st && st.track === 'lp' ? h('div', { class: 'meter' }, h('div', { style: `width:${(progress * 100).toFixed(0)}%` })) : null),
     h('div', { class: 'kpi' }, h('div', { class: 'k-label' }, 'Winrate'),
       h('div', { class: 'k-value' }, pct(rec.wr)),
       h('div', { class: 'k-delta' }, `${rec.w}–${rec.l} in ${rec.n} games`)),
@@ -654,26 +745,35 @@ function renderDash() {
       h('div', { class: 'k-value' }, stk.len ? `${stk.len}${stk.kind}` : '—'),
       h('div', { class: `k-delta ${stk.kind === 'W' ? 'up' : 'down'}` }, stk.kind === 'W' ? 'winning streak' : 'losing streak — breathe'))));
 
-  // LP chart
-  pane.append(chartCard({
+  // LP / MR charts
+  const curveTable = list => () => buildTable(
+    [{ key: 'num', label: '#', num: true }, { key: 'date', label: 'Date' }, { key: 'result', label: 'W/L' },
+     { key: 'lp', label: 'Total', num: true }, { key: 'delta', label: 'Δ', num: true }, { key: 'opp', label: 'Opponent' }],
+    list.map(m => ({ num: m.num, date: m.date, result: m.result, lp: fmt(lpAfter(m)), delta: m.delta, opp: m.oppChar })));
+  if (lpMs.length) pane.append(chartCard({
     title: 'LP over time',
     sub: 'Each point is one match; hairlines mark rank divisions and session starts.',
-    draw: host => drawLPChart(host, ms),
-    table: () => buildTable(
-      [{ key: 'num', label: '#', num: true }, { key: 'date', label: 'Date' }, { key: 'result', label: 'W/L' },
-       { key: 'lp', label: 'LP after', num: true }, { key: 'delta', label: 'Δ', num: true }, { key: 'opp', label: 'Opponent' }],
-      ms.map(m => ({ num: m.num, date: m.date, result: m.result, lp: fmt(lpAfter(m)), delta: m.delta, opp: m.oppChar }))),
+    draw: host => drawLPChart(host, lpMs),
+    table: curveTable(lpMs),
+  }));
+  if (mrMs.length) pane.append(chartCard({
+    title: 'Master Rate over time',
+    sub: 'MR starts at 1500 when you reach Master.',
+    draw: host => drawLPChart(host, mrMs, { mr: true }),
+    table: curveTable(mrMs),
   }));
 
-  // matchups + opponent strength
+  // matchups + opponent strength (strength compares like-for-like on the current track)
   const chars = byChar(ms);
   const main = chars.filter(c => c.n >= 2), rare = chars.filter(c => c.n < 2);
-  const diffs = ms.filter(m => m.oppLP != null).map(m => ({ d: m.oppLP - m.lpBefore, m }));
+  const sTrack = st ? st.track : 'lp';
+  const T = sTrack === 'mr' ? { even: 50, high: 150, unit: 'MR' } : { even: 300, high: 1200, unit: 'LP' };
+  const diffs = ranked.filter(m => trackOf(m) === sTrack && m.oppLP != null).map(m => ({ d: m.oppLP - m.lpBefore, m }));
   const buckets = [
-    { label: 'Lower-rated (≤ −300)', test: d => d <= -300 },
-    { label: 'Even (±300)', test: d => d > -300 && d < 300 },
-    { label: 'Higher (+300…1200)', test: d => d >= 300 && d <= 1200 },
-    { label: 'Much higher (> 1200)', test: d => d > 1200 },
+    { label: `Lower-rated (≤ −${T.even})`, test: x => x <= -T.even },
+    { label: `Even (±${T.even})`, test: x => x > -T.even && x < T.even },
+    { label: `Higher (+${T.even}…${T.high})`, test: x => x >= T.even && x <= T.high },
+    { label: `Much higher (> ${T.high})`, test: x => x > T.high },
   ].map(b => {
     const list = diffs.filter(x => b.test(x.d)).map(x => x.m);
     const r = record(list);
@@ -692,10 +792,10 @@ function renderDash() {
     }),
     chartCard({
       title: 'Winrate by opponent strength',
-      sub: 'Opponent LP relative to yours at match time.',
+      sub: `Opponent ${T.unit} relative to yours at match time.`,
       draw: host => drawBars(host, buckets, { isPct: true, labelW: 168 }),
       table: () => buildTable(
-        [{ key: 'label', label: 'Opponent LP diff' }, { key: 'n', label: 'Games', num: true },
+        [{ key: 'label', label: `Opponent ${T.unit} diff` }, { key: 'n', label: 'Games', num: true },
          { key: 'detail', label: 'Record', num: true }, { key: 'wr', label: 'Winrate', num: true }],
         buckets.map(b => ({ label: b.label, n: b.n, detail: b.detail, wr: pct(b.value) }))),
     })));
@@ -709,14 +809,20 @@ function renderDash() {
         h('thead', {}, h('tr', {},
           h('th', {}, 'Date'), h('th', { class: 'num' }, 'Games'), h('th', { class: 'num' }, 'Record'),
           h('th', { class: 'num' }, 'Winrate'), h('th', { class: 'num' }, 'Net LP'), h('th', { class: 'num' }, 'End LP'), h('th', {}, 'End rank'))),
-        h('tbody', {}, sess.map(sx => h('tr', {},
-          h('td', {}, sx.date),
-          h('td', { class: 'num' }, sx.n),
-          h('td', { class: 'num' }, `${sx.w}–${sx.l}`),
-          h('td', { class: 'num' }, pct(sx.wr)),
-          h('td', { class: 'num ' + (sx.net >= 0 ? 'delta-up' : 'delta-down') }, `${sx.net >= 0 ? '+' : ''}${fmt(sx.net)}`),
-          h('td', { class: 'num' }, fmt(sx.endLP)),
-          h('td', {}, rankOf(sx.endLP).name))))))));
+        h('tbody', {}, sess.map(sx => {
+          const netParts = [];
+          if (sx.netLP || !sx.netMR) netParts.push(`${sx.netLP >= 0 ? '+' : ''}${fmt(sx.netLP)}`);
+          if (sx.netMR) netParts.push(`${sx.netMR >= 0 ? '+' : ''}${fmt(sx.netMR)} MR`);
+          const netSign = (sx.netMR || sx.netLP) >= 0;
+          return h('tr', {},
+            h('td', {}, sx.date),
+            h('td', { class: 'num' }, sx.n),
+            h('td', { class: 'num' }, `${sx.w}–${sx.l}`),
+            h('td', { class: 'num' }, pct(sx.wr)),
+            h('td', { class: 'num ' + (netSign ? 'delta-up' : 'delta-down') }, sx.end ? netParts.join(' · ') : '—'),
+            h('td', { class: 'num' }, sx.end ? `${fmt(sx.end.value)}${sx.end.track === 'mr' ? ' MR' : ''}` : '—'),
+            h('td', {}, sx.end ? (sx.end.track === 'mr' ? 'Master' : rankOf(sx.end.value).name) : 'Placements'));
+        }))))));
 }
 
 /* ---------- MATCHES TAB ---------- */
@@ -761,11 +867,12 @@ function renderMatches() {
           h('td', { class: 'num' }, m.num),
           h('td', {}, m.date),
           h('td', {}, h('span', { class: `badge ${m.result}` }, m.result)),
-          h('td', { class: 'num' }, fmt(lpAfter(m))),
-          h('td', { class: 'num ' + (m.delta >= 0 ? 'delta-up' : 'delta-down'),
-            title: deltaMismatch(m) ? 'LP change disagrees with the recorded result — check this row' : null },
-            `${m.delta >= 0 ? '+' : ''}${m.delta}${deltaMismatch(m) ? ' ⚠' : ''}`),
-          h('td', {}, rankOf(lpAfter(m)).name),
+          h('td', { class: 'num' }, m.placement ? '—' : fmt(lpAfter(m)) + (trackOf(m) === 'mr' ? ' MR' : '')),
+          m.placement ? h('td', { class: 'num' }, '—')
+            : h('td', { class: 'num ' + (m.delta >= 0 ? 'delta-up' : 'delta-down'),
+              title: deltaMismatch(m) ? 'LP change disagrees with the recorded result — check this row' : null },
+              `${m.delta >= 0 ? '+' : ''}${m.delta}${deltaMismatch(m) ? ' ⚠' : ''}`),
+          h('td', {}, m.placement ? 'Placement' : trackOf(m) === 'mr' ? 'Master' : rankOf(lpAfter(m)).name),
           h('td', {}, m.rounds.join(' · ')),
           h('td', {}, `${m.oppChar}${m.newChallenger ? ' (NC)' : m.oppLP ? ' · ' + fmt(m.oppLP) : ''}`),
           h('td', { class: 'num' }, setTxt),
@@ -774,7 +881,11 @@ function renderMatches() {
             h('button', { class: 'rowbtn', title: 'Edit', onclick: () => {
               editId = m.id;
               logDraft = {
-                date: m.date, result: m.result, lpBefore: m.lpBefore, lpAfterVal: lpAfter(m),
+                date: m.date, result: m.result,
+                placement: !!m.placement, track: trackOf(m),
+                before: m.placement ? '' : m.lpBefore,
+                change: m.placement ? '' : String(Math.abs(m.delta)),
+                total: m.placement ? '' : String(lpAfter(m)), lastEdited: 'total',
                 oppChar: m.oppChar, oppLP: m.oppLP ?? '', newChallenger: m.newChallenger,
                 rounds: [m.rounds[0] ?? null, m.rounds[1] ?? null, m.rounds[2] ?? null],
                 modern: /modern/i.test(m.note), note: m.note.replace(/\s*·?\s*Modern Controls/i, ''),
@@ -1073,9 +1184,13 @@ function renderData() {
         for (const m of db.matches) {
           const set = m._set;
           const isSetEnd = set && set.closed && set.games[set.games.length - 1] === m;
-          rows.push([m.date, m.num, m.result === 'W' ? 'Win' : 'Loss', m.lpBefore, m.delta,
-            rankOf(m.lpBefore).name, m.rounds[0] || '', m.rounds[1] || '', m.rounds[2] || '',
-            m.oppLP ?? '', m.newChallenger ? 'New Challenger' : (m.oppLP ? rankOf(m.oppLP).name : ''),
+          const rankLbl = m.placement ? 'Placement' : trackOf(m) === 'mr' ? 'Master (MR)' : rankOf(m.lpBefore).name;
+          const oppRankLbl = m.newChallenger ? 'New Challenger'
+            : m.oppLP == null ? '' : trackOf(m) === 'mr' ? 'Master (MR)' : rankOf(m.oppLP).name;
+          rows.push([m.date, m.num, m.result === 'W' ? 'Win' : 'Loss',
+            m.placement ? '' : m.lpBefore, m.placement ? '' : m.delta,
+            rankLbl, m.rounds[0] || '', m.rounds[1] || '', m.rounds[2] || '',
+            m.oppLP ?? '', oppRankLbl,
             m.oppChar, isSetEnd ? set.wins : '', isSetEnd ? set.losses : '', m.note]);
         }
         download('sf6-matches.csv', toCSV(rows));
@@ -1105,11 +1220,17 @@ function loadDBDefaults() { return { matches: [], defense: [], hits: [], seedDis
 /* ---------- shell ---------- */
 function updatePill() {
   const pill = document.getElementById('lpPill');
-  if (!db.matches.length) { pill.textContent = 'no matches yet'; return; }
-  const cur = lpAfter(db.matches[db.matches.length - 1]);
-  const r = rankOf(cur);
   pill.innerHTML = '';
-  pill.append(h('b', {}, fmt(cur) + ' LP'), ` · ${r.name}`);
+  if (!db.matches.length) { pill.textContent = 'no matches yet'; return; }
+  const st = currentStatus();
+  if (!st) {
+    const p = db.matches.filter(m => m.placement).length;
+    pill.append(h('b', {}, `placements ${Math.min(p, 10)}/10`), ' · not placed yet');
+  } else if (st.track === 'mr') {
+    pill.append(h('b', {}, fmt(st.value) + ' MR'), ' · Master');
+  } else {
+    pill.append(h('b', {}, fmt(st.value) + ' LP'), ` · ${rankOf(st.value).name}`);
+  }
 }
 
 function switchTab(name) {
