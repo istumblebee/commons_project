@@ -13,7 +13,12 @@ const ROSTER = ['A.K.I.', 'Akuma', 'Blanka', 'C. Viper', 'Cammy', 'Chun-Li', 'De
   'Ryu', 'Sagat', 'Terry', 'Zangief'];
 
 const ROUND_OPTS = ['V', 'P', 'OD', 'SA', 'CA', 'C'];
-const ROUND_HELP = 'How each round ended: V = KO · P = Perfect · OD = Overdrive · SA = Super Art · CA = Critical Art · C = chip/time';
+const ROUND_HELP = 'Per round: who took it, and the finish shown on the vs screen. V = KO · P = Perfect · OD = Overdrive · SA = Super Art · CA = Critical Art · C = chip/time';
+// Rounds are stored as "+V" (round you won) / "-SA" (round the opponent won);
+// a bare finish with no sign is legacy data where the winner wasn't recorded.
+const roundSign = r => r.startsWith('+') ? 'W' : r.startsWith('-') ? 'L' : null;
+const roundFinish = r => r.replace(/^[+-]/, '');
+const FINISH_NAME = { V: 'KO', P: 'Perfect', OD: 'Overdrive', SA: 'Super Art', CA: 'Critical Art', C: 'Chip / time' };
 
 const DEF_ATTEMPTS = ['Block', 'Parry', 'Neutral Jump', 'Jump Out of Corner', 'Backdash',
   'Throw', 'Drive Impact', 'Drive Reversal', 'Super Art 3', 'A button', 'N/A'];
@@ -93,13 +98,30 @@ let P = db.profiles[db.active];
 
 function emptyProfile() { return { matches: [], defense: [], hits: [] }; }
 function migrateDB(d) {
-  if (d && d.profiles && d.profiles[d.active]) return d;
-  if (d && Array.isArray(d.matches)) // pre-profiles shape: hoist into one character
-    return {
+  let out;
+  if (d && d.profiles && d.profiles[d.active]) out = d;
+  else if (d && Array.isArray(d.matches)) // pre-profiles shape: hoist into one character
+    out = {
       profiles: { Main: { matches: d.matches, defense: d.defense || [], hits: d.hits || [] } },
       active: 'Main', seedDismissed: !!d.seedDismissed, theme: d.theme ?? null,
     };
-  return { profiles: { Main: emptyProfile() }, active: 'Main', seedDismissed: false, theme: null };
+  else out = { profiles: { Main: emptyProfile() }, active: 'Main', seedDismissed: false, theme: null };
+  // spreadsheet-era data was seeded before profiles existed and is all Zangief's
+  const main = out.profiles.Main;
+  if (main && !out.profiles.Zangief && main.matches.some(m => String(m.id).startsWith('seed-'))) {
+    out.profiles.Zangief = main;
+    delete out.profiles.Main;
+    if (out.active === 'Main') out.active = 'Zangief';
+  }
+  // the sign-less seed rounds predate round-winner tracking; refresh them in place
+  if (out.profiles.Zangief) {
+    const fixed = new Map(parseSeed().matches.map(m => [m.id, m]));
+    out.profiles.Zangief.matches = out.profiles.Zangief.matches.map(m => {
+      const s = fixed.get(m.id);
+      return s && !m.rounds.some(r => /^[+-]/.test(r)) ? { ...m, result: s.result, rounds: s.rounds } : m;
+    });
+  }
+  return out;
 }
 function loadDB() {
   try {
@@ -539,7 +561,8 @@ function freshDraft() {
     date: todayISO(), result: null,
     placement: !st && placements < 10, track,
     before, change: '', total: '', lastEdited: 'change',
-    oppChar: null, oppLP: '', newChallenger: false, rounds: [null, null, null],
+    oppChar: null, oppLP: '', newChallenger: false,
+    rounds: [{ w: null, f: null }, { w: null, f: null }, { w: null, f: null }],
     modern: false, note: '',
   };
 }
@@ -634,9 +657,14 @@ function renderLog() {
   oppLPInput.disabled = d.newChallenger;
   const modernChip = chipGroup(['Modern controls opponent'], d.modern ? 'Modern controls opponent' : null, v => { d.modern = !!v; }, { small: true });
 
-  const roundRows = [0, 1, 2].map(i =>
-    h('div', { class: 'field' }, h('span', {}, `Round ${i + 1}`),
-      chipGroup(ROUND_OPTS, d.rounds[i], v => { d.rounds[i] = v; }, { small: true })));
+  const roundRows = [0, 1, 2].map(i => {
+    const rd = d.rounds[i];
+    return h('div', { class: 'field' }, h('span', {}, `Round ${i + 1}`),
+      h('div', { style: 'display:flex;flex-direction:column;gap:5px' },
+        chipGroup(['I won', 'Opp won'], rd.w === 'W' ? 'I won' : rd.w === 'L' ? 'Opp won' : null,
+          v => { rd.w = v == null ? null : v === 'I won' ? 'W' : 'L'; }, { small: true }),
+        chipGroup(ROUND_OPTS, rd.f, v => { rd.f = v; }, { small: true })));
+  });
 
   const saveMsg = h('div', { class: 'hint' });
   const saveBtn = h('button', { class: 'btn primary', onclick: () => {
@@ -646,7 +674,7 @@ function renderLog() {
       id: editId || uid(),
       num: editId ? P.matches.find(m => m.id === editId).num : (P.matches.reduce((a, m) => Math.max(a, m.num), 0) + 1),
       date: d.date, result: d.result,
-      rounds: d.rounds.filter(x => x != null).map(String),
+      rounds: d.rounds.filter(r => r.f || r.w).map(r => (r.w ? (r.w === 'W' ? '+' : '-') : '') + (r.f || '')),
       oppLP: d.newChallenger || d.oppLP === '' ? null : parseInt(d.oppLP),
       newChallenger: d.newChallenger, oppChar: d.oppChar,
       note: [d.note.trim(), d.modern ? 'Modern Controls' : ''].filter(Boolean).join(' · '),
@@ -706,7 +734,7 @@ function renderLog() {
         h('div', { class: 'field' }, h('span', {}, 'Opponent character (your most-faced first)'), charChips),
         h('div', { class: 'chip-row' }, ncChip, modernChip),
         h('div', { class: 'field' },
-          h('span', { title: ROUND_HELP }, 'Round finishes (optional) — V · P · OD · SA · CA · C'),
+          h('span', { title: ROUND_HELP }, 'Rounds (optional) — who won each, and the finish (V · P · OD · SA · CA · C)'),
           h('div', { class: 'form-grid' }, roundRows)),
         h('div', { class: 'field' }, h('span', {}, 'Notes'), noteInput),
         h('div', { class: 'btn-row' }, saveBtn, cancelEdit, rematchBtn, saveMsg))),
@@ -848,6 +876,33 @@ function renderDash() {
         buckets.map(b => ({ label: b.label, n: b.n, detail: b.detail, wr: pct(b.value) }))),
     })));
 
+  // round-level breakdown (rounds with a recorded winner)
+  const roundAgg = won => {
+    const map = new Map();
+    for (const m of ms) for (const r of m.rounds) {
+      if (roundSign(r) !== (won ? 'W' : 'L')) continue;
+      const label = FINISH_NAME[roundFinish(r)] || roundFinish(r) || 'Unspecified';
+      map.set(label, (map.get(label) || 0) + 1);
+    }
+    return [...map.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  };
+  const wonRounds = roundAgg(true), lostRounds = roundAgg(false);
+  const roundTable = rows => () => buildTable(
+    [{ key: 'label', label: 'Finish' }, { key: 'value', label: 'Rounds', num: true }], rows);
+  if (wonRounds.length || lostRounds.length) pane.append(h('div', { class: 'card-grid' },
+    chartCard({
+      title: 'Rounds you won — the finish',
+      sub: `${wonRounds.reduce((a, r) => a + r.value, 0)} rounds taken.`,
+      draw: host => drawBars(host, wonRounds, { labelW: 110 }),
+      table: roundTable(wonRounds),
+    }),
+    chartCard({
+      title: 'Rounds you lost — what ended you',
+      sub: `${lostRounds.reduce((a, r) => a + r.value, 0)} rounds dropped.`,
+      draw: host => drawBars(host, lostRounds, { labelW: 110 }),
+      table: roundTable(lostRounds),
+    })));
+
   // sessions table
   const sess = sessionsOf(all).reverse();
   pane.append(h('div', { class: 'card' },
@@ -921,7 +976,9 @@ function renderMatches() {
               title: deltaMismatch(m) ? 'LP change disagrees with the recorded result — check this row' : null },
               `${m.delta >= 0 ? '+' : ''}${m.delta}${deltaMismatch(m) ? ' ⚠' : ''}`),
           h('td', {}, m.placement ? 'Placement' : trackOf(m) === 'mr' ? 'Master' : rankOf(lpAfter(m)).name),
-          h('td', {}, m.rounds.join(' · ')),
+          h('td', {}, h('span', { class: 'round-badges' }, m.rounds.map(r =>
+            h('span', { class: 'badge ' + (roundSign(r) || 'N'), title: roundSign(r) ? (roundSign(r) === 'W' ? 'round won' : 'round lost') : 'winner not recorded' },
+              roundFinish(r) || '•')))),
           h('td', {}, `${m.oppChar}${m.newChallenger ? ' (NC)' : m.oppLP ? ' · ' + fmt(m.oppLP) : ''}`),
           h('td', { class: 'num' }, setTxt),
           h('td', { class: 'note-cell' }, m.note),
@@ -935,7 +992,9 @@ function renderMatches() {
                 change: m.placement ? '' : String(Math.abs(m.delta)),
                 total: m.placement ? '' : String(lpAfter(m)), lastEdited: 'total',
                 oppChar: m.oppChar, oppLP: m.oppLP ?? '', newChallenger: m.newChallenger,
-                rounds: [m.rounds[0] ?? null, m.rounds[1] ?? null, m.rounds[2] ?? null],
+                rounds: [0, 1, 2].map(i => m.rounds[i]
+                  ? { w: roundSign(m.rounds[i]), f: roundFinish(m.rounds[i]) || null }
+                  : { w: null, f: null }),
                 modern: /modern/i.test(m.note), note: m.note.replace(/\s*·?\s*Modern Controls/i, ''),
               };
               switchTab('log');
@@ -1181,6 +1240,14 @@ let undoState = null; // {json, label} — one-shot restore after a destructive 
 const dbSnapshot = () => JSON.stringify(db, (k, v) => k.startsWith('_') ? undefined : v);
 
 function loadSeedIntoActive() {
+  // the spreadsheet history is Zangief's — seed always lands in his profile
+  if (!db.profiles.Zangief) {
+    const cur = db.profiles[db.active];
+    const curEmpty = !cur.matches.length && !cur.defense.length && !cur.hits.length;
+    if (db.active === 'Main' && curEmpty) delete db.profiles.Main; // fold the empty starter profile away
+    db.profiles.Zangief = emptyProfile();
+  }
+  setActive('Zangief');
   const seeded = parseSeed();
   const existingIds = new Set(P.matches.map(m => m.id));
   P.matches = [...seeded.matches.filter(m => !existingIds.has(m.id)), ...P.matches.filter(m => !String(m.id).startsWith('seed-'))];
@@ -1257,10 +1324,11 @@ function renderData() {
       charMsg)));
 
   // ---- backup / seed ----
-  const seedBtn = P.matches.length
-    ? armedBtn('Load spreadsheet history', loadSeedIntoActive,
-        { confirmText: 'Adds 164 matches before current — click again', danger: false })
-    : h('button', { class: 'btn primary', onclick: loadSeedIntoActive }, 'Load spreadsheet history');
+  const gief = db.profiles.Zangief;
+  const seedBtn = gief && gief.matches.length
+    ? armedBtn('Load spreadsheet history (Zangief)', loadSeedIntoActive,
+        { confirmText: 'Re-adds 164 matches to Zangief — click again', danger: false })
+    : h('button', { class: 'btn primary', onclick: loadSeedIntoActive }, 'Load spreadsheet history (Zangief)');
 
   pane.append(h('div', { class: 'card' },
     h('h3', {}, `Your data — ${db.active}`),
@@ -1401,12 +1469,7 @@ document.getElementById('tabs').addEventListener('click', e => {
   const btn = e.target.closest('button[data-tab]');
   if (btn) switchTab(btn.dataset.tab);
 });
-document.getElementById('seedLoadBtn').addEventListener('click', () => {
-  const seeded = parseSeed();
-  P.matches = seeded.matches; P.defense = seeded.defense; P.hits = seeded.hits;
-  db.seedDismissed = true;
-  saveDB(); logDraft = null; renderAll();
-});
+document.getElementById('seedLoadBtn').addEventListener('click', loadSeedIntoActive);
 document.getElementById('seedDismissBtn').addEventListener('click', () => {
   db.seedDismissed = true; saveDB(); renderAll();
 });
@@ -1423,6 +1486,7 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 });
 
 applyTheme();
+saveDB(); // persist any load-time migration (profiles rename, round-sign refresh)
 renderAll();
 document.body.append(h('footer', {},
   'SF6 Ranked Lab — data stays in your browser. LP thresholds: Rookie→Master per the in-game ladder; rank and set scores are derived, not typed.'));

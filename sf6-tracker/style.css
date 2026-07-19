@@ -216,6 +216,8 @@ table.tbl { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 }
 .badge.W { background: var(--win-bg); color: var(--ink); }
 .badge.L { background: var(--loss-bg); color: var(--ink); }
+.badge.N { background: var(--chip-bg); color: var(--ink-2); }
+.round-badges { display: inline-flex; gap: 4px; }
 .delta-up { color: var(--good-text); font-variant-numeric: tabular-nums; }
 .delta-down { color: var(--red); font-variant-numeric: tabular-nums; }
 .rowbtn {

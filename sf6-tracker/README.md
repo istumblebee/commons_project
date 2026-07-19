@@ -42,6 +42,12 @@ migrates into a "Main" profile you can rename. Backups include every character.
 
 **Quality of life:**
 
+- Per-round tracking: each round records who won it and the finish (KO,
+  Perfect, Overdrive, Super Art, Critical Art, chip) — shown as green/red
+  badges like the sheet's colored cells, with dashboard breakdowns of how you
+  win rounds vs how you lose them. The seed's round winners were recovered
+  from the original sheet's green/red cell colors (which also revealed that
+  matches 107–108 had their Win/Loss column swapped — corrected in the seed).
 - One-tap Win/Loss, character chips sorted by how often you face them, a
   "Rematch" button that pre-fills the opponent for game 2/3 of a set.
 - Flags rows where the recorded result and LP change disagree (the original
@@ -55,8 +61,9 @@ migrates into a "Main" profile you can rename. Backups include every character.
 ## Your data
 
 - **Load spreadsheet history** (first-run banner or the Data tab) imports the
-  full original sheet: 164 matches, 61 defense reps, 30 hit entries — cleaned of
-  the ~100 empty drag-filled rows.
+  full original sheet into a **Zangief** profile: 164 matches, 61 defense reps,
+  30 hit entries — cleaned of the ~100 empty drag-filled rows, with per-round
+  winners recovered from the cell colors.
 - Export/import a full **JSON backup**, or export **CSVs with the original
   sheet's exact columns** (with rank and set score filled in for every row) if
   you ever want to go back to Sheets.
