@@ -86,13 +86,35 @@ const shortDate = iso => { const [y, m, d] = iso.split('-'); return `${+m}/${+d}
 const uid = () => Math.random().toString(36).slice(2, 10);
 
 /* ---------- state ---------- */
+// Each character you play has its own SF6 rank, so data is split into
+// per-character profiles: db.profiles[name] = {matches, defense, hits}.
 let db = loadDB();
+let P = db.profiles[db.active];
+
+function emptyProfile() { return { matches: [], defense: [], hits: [] }; }
+function migrateDB(d) {
+  if (d && d.profiles && d.profiles[d.active]) return d;
+  if (d && Array.isArray(d.matches)) // pre-profiles shape: hoist into one character
+    return {
+      profiles: { Main: { matches: d.matches, defense: d.defense || [], hits: d.hits || [] } },
+      active: 'Main', seedDismissed: !!d.seedDismissed, theme: d.theme ?? null,
+    };
+  return { profiles: { Main: emptyProfile() }, active: 'Main', seedDismissed: false, theme: null };
+}
 function loadDB() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) return migrateDB(JSON.parse(raw));
   } catch (e) { /* corrupted storage falls through to a fresh db */ }
-  return { matches: [], defense: [], hits: [], seedDismissed: false, theme: null };
+  return migrateDB(null);
+}
+// Switch to another character's ladder; per-character drafts and filters reset.
+function setActive(name) {
+  db.active = name;
+  P = db.profiles[name];
+  logDraft = null; defDraft = null; hitDraft = null; editId = null; lastSaved = null;
+  dashFilter = 'all'; matchFilter = { char: 'all', result: 'all' };
+  saveDB();
 }
 // keys starting with "_" are derived at render time (e.g. the circular _set link) — never persist them
 function saveDB() { localStorage.setItem(LS_KEY, JSON.stringify(db, (k, v) => k.startsWith('_') ? undefined : v)); }
@@ -124,8 +146,8 @@ const lpAfter = m => (m.placement || m.lpBefore == null) ? null : m.lpBefore + m
 const trackOf = m => m.track || 'lp';
 // Latest known ladder position: {track:'lp'|'mr', value} from the last non-placement match
 function currentStatus() {
-  for (let i = db.matches.length - 1; i >= 0; i--) {
-    const m = db.matches[i];
+  for (let i = P.matches.length - 1; i >= 0; i--) {
+    const m = P.matches[i];
     if (!m.placement) return { track: trackOf(m), value: lpAfter(m) };
   }
   return null;
@@ -460,6 +482,34 @@ const panes = {
 };
 let activeTab = 'log';
 
+/* ---------- click-again-to-confirm buttons ----------
+   window.confirm() is silently blocked in sandboxed embeds, so destructive
+   actions arm on the first click and fire on the second. */
+function armedBtn(label, onFire, { confirmText = 'Click again to confirm', danger = true } = {}) {
+  let armed = false, timer = null;
+  const b = h('button', { class: 'btn' + (danger ? ' danger' : ''), onclick: () => {
+    if (!armed) {
+      armed = true; b.textContent = confirmText; b.classList.add('armed');
+      timer = setTimeout(() => { armed = false; b.textContent = label; b.classList.remove('armed'); }, 4000);
+      return;
+    }
+    clearTimeout(timer); onFire();
+  } }, label);
+  return b;
+}
+function armedRowBtn(title, onFire) {
+  let armed = false, timer = null;
+  const b = h('button', { class: 'rowbtn', title, onclick: () => {
+    if (!armed) {
+      armed = true; b.textContent = 'sure?'; b.classList.add('armed');
+      timer = setTimeout(() => { armed = false; b.textContent = '✕'; b.classList.remove('armed'); }, 3000);
+      return;
+    }
+    clearTimeout(timer); onFire();
+  } }, '✕');
+  return b;
+}
+
 /* ---------- chip group helper ---------- */
 function chipGroup(options, initial, onPick, { small = false, allowNone = true } = {}) {
   let value = initial ?? null;
@@ -481,7 +531,7 @@ function chipGroup(options, initial, onPick, { small = false, allowNone = true }
 let logDraft = null, editId = null;
 function freshDraft() {
   const st = currentStatus();
-  const placements = db.matches.filter(m => m.placement).length;
+  const placements = P.matches.filter(m => m.placement).length;
   // hit 25,000 LP → the ladder switches to Master Rate, which starts at 1500
   const track = st && (st.track === 'mr' || st.value >= 25000) ? 'mr' : 'lp';
   const before = st ? (track === 'mr' && st.track === 'lp' ? 1500 : st.value) : '';
@@ -495,7 +545,7 @@ function freshDraft() {
 }
 
 function charOptions() {
-  const seen = byChar(db.matches).map(r => r.char);
+  const seen = byChar(P.matches).map(r => r.char);
   const rest = ROSTER.filter(c => !seen.includes(c));
   return [...seen, ...rest];
 }
@@ -505,7 +555,7 @@ function renderLog() {
   pane.innerHTML = '';
   if (!logDraft) logDraft = freshDraft();
   const d = logDraft;
-  const placements = db.matches.filter(m => m.placement).length;
+  const placements = P.matches.filter(m => m.placement).length;
   const unit = () => d.track === 'mr' ? 'MR' : 'LP';
 
   const hint = h('div', { class: 'hint' });
@@ -568,7 +618,7 @@ function renderLog() {
   const placementChip = chipGroup([`Placement match (${Math.min(placements + 1, 10)}/10)`],
     d.placement ? `Placement match (${Math.min(placements + 1, 10)}/10)` : null,
     v => { d.placement = !!v; renderLog(); }, { small: true });
-  const showTrack = d.track === 'mr' || db.matches.some(m => trackOf(m) === 'mr') ||
+  const showTrack = d.track === 'mr' || P.matches.some(m => trackOf(m) === 'mr') ||
     (currentStatus() && currentStatus().track === 'lp' && currentStatus().value >= 25000);
   const trackChips = showTrack && !d.placement ? chipGroup(['LP', 'MR (Master)'],
     d.track === 'mr' ? 'MR (Master)' : 'LP',
@@ -594,7 +644,7 @@ function renderLog() {
     if (!d.oppChar) return saveMsg.textContent = 'Pick the opponent character.';
     const base = {
       id: editId || uid(),
-      num: editId ? db.matches.find(m => m.id === editId).num : (db.matches.reduce((a, m) => Math.max(a, m.num), 0) + 1),
+      num: editId ? P.matches.find(m => m.id === editId).num : (P.matches.reduce((a, m) => Math.max(a, m.num), 0) + 1),
       date: d.date, result: d.result,
       rounds: d.rounds.filter(x => x != null).map(String),
       oppLP: d.newChallenger || d.oppLP === '' ? null : parseInt(d.oppLP),
@@ -618,10 +668,10 @@ function renderLog() {
       rec = { ...base, placement: false, track: d.track, lpBefore: before, delta };
     }
     if (editId) {
-      const i = db.matches.findIndex(m => m.id === editId);
-      db.matches[i] = rec; editId = null;
+      const i = P.matches.findIndex(m => m.id === editId);
+      P.matches[i] = rec; editId = null;
     } else {
-      db.matches.push(rec);
+      P.matches.push(rec);
     }
     saveDB();
     const savedOpp = { oppChar: rec.oppChar, oppLP: rec.oppLP, newChallenger: rec.newChallenger };
@@ -641,7 +691,7 @@ function renderLog() {
 
   pane.append(
     h('div', { class: 'card' },
-      h('h3', {}, editId ? `Editing match #${db.matches.find(m => m.id === editId)?.num}` : 'Log a match'),
+      h('h3', {}, editId ? `Editing match #${P.matches.find(m => m.id === editId)?.num}` : 'Log a match'),
       h('p', { class: 'sub' }, 'Wins add, losses subtract — you only type the change the game shows. Rank, promotions, Master Rate, and set scores are derived.'),
       h('div', { style: 'display:flex;flex-direction:column;gap:14px' },
         h('div', { class: 'wl-row' }, winBtn, lossBtn),
@@ -666,9 +716,9 @@ function renderLog() {
 let lastSaved = null;
 
 function recentCard() {
-  const recent = db.matches.slice(-8).reverse();
+  const recent = P.matches.slice(-8).reverse();
   if (!recent.length) return h('div', { class: 'card' }, h('h3', {}, 'Recent matches'), h('p', { class: 'sub' }, 'Nothing yet — your history shows up here.'));
-  computeSets(db.matches);
+  computeSets(P.matches);
   return h('div', { class: 'card' },
     h('h3', {}, 'Recent matches'),
     h('div', { class: 'recent-list' }, recent.map(m => {
@@ -680,11 +730,9 @@ function recentCard() {
         m.note ? h('span', { class: 'note-cell' }, m.note) : null,
         h('span', { class: 'lp' }, m.placement ? 'placement' :
           `${fmt(lpAfter(m))}${trackOf(m) === 'mr' ? ' MR' : ''} (${m.delta >= 0 ? '+' : ''}${m.delta})`),
-        h('button', { class: 'rowbtn', title: 'Delete', onclick: () => {
-          if (confirm(`Delete match #${m.num} vs ${m.oppChar}?`)) {
-            db.matches = db.matches.filter(x => x.id !== m.id); saveDB(); renderAll();
-          }
-        } }, '✕'));
+        armedRowBtn('Delete', () => {
+          P.matches = P.matches.filter(x => x.id !== m.id); saveDB(); renderAll();
+        }));
     })));
 }
 
@@ -693,7 +741,7 @@ let dashFilter = 'all';
 function renderDash() {
   const pane = panes.dash;
   pane.innerHTML = '';
-  const all = db.matches;
+  const all = P.matches;
   if (!all.length) {
     pane.append(h('div', { class: 'card' }, h('h3', {}, 'Dashboard'),
       h('p', { class: 'sub' }, 'Log matches (or load your spreadsheet history from the Data tab) and the analytics light up.')));
@@ -720,7 +768,7 @@ function renderDash() {
   const net = st ? ranked.filter(m => trackOf(m) === st.track).reduce((a, m) => a + m.delta, 0) : 0;
   const sets = [...new Set(ms.map(m => m._set))].filter(sx => sx.closed);
   const setW = sets.filter(sx => sx.wins === 2).length;
-  const placements = db.matches.filter(m => m.placement).length;
+  const placements = P.matches.filter(m => m.placement).length;
   const rank = st && st.track === 'lp' ? rankOf(st.value) : null;
   const progress = rank ? (rank.next ? Math.max(0, Math.min(1, (st.value - rank.floor) / (rank.next - rank.floor))) : 1) : 1;
 
@@ -830,7 +878,7 @@ let matchFilter = { char: 'all', result: 'all' };
 function renderMatches() {
   const pane = panes.matches;
   pane.innerHTML = '';
-  const all = db.matches;
+  const all = P.matches;
   computeSets(all);
   const chars = [...new Set(all.map(m => m.oppChar))].sort();
   const list = all.filter(m =>
@@ -892,11 +940,9 @@ function renderMatches() {
               };
               switchTab('log');
             } }, '✎'),
-            h('button', { class: 'rowbtn', title: 'Delete', onclick: () => {
-              if (confirm(`Delete match #${m.num} vs ${m.oppChar}?`)) {
-                db.matches = db.matches.filter(x => x.id !== m.id); saveDB(); renderAll();
-              }
-            } }, '✕')));
+            armedRowBtn('Delete', () => {
+              P.matches = P.matches.filter(x => x.id !== m.id); saveDB(); renderAll();
+            })));
       }))))));
 }
 
@@ -905,13 +951,13 @@ let defDraft = null;
 function renderDefense() {
   const pane = panes.defense;
   pane.innerHTML = '';
-  const lastNum = db.matches.reduce((a, m) => Math.max(a, m.num), 0);
+  const lastNum = P.matches.reduce((a, m) => Math.max(a, m.num), 0);
   if (!defDraft) defDraft = { match: lastNum || '', health: '', round: null, attempt: null, offense: null, result: null, wakeup: null, corner: null, note: '' };
   const d = defDraft;
 
   const charHint = h('span', { class: 'hint' });
   const syncChar = () => {
-    const m = db.matches.find(x => x.num === parseInt(d.match));
+    const m = P.matches.find(x => x.num === parseInt(d.match));
     charHint.textContent = m ? `vs ${m.oppChar}` : '';
   };
   const matchInput = h('input', { type: 'number', value: d.match, oninput: e => { d.match = e.target.value; syncChar(); } });
@@ -938,8 +984,8 @@ function renderDefense() {
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn primary', onclick: () => {
           if (!d.attempt || !d.result) { msg.textContent = 'Need at least what you tried and the result.'; return; }
-          const m = db.matches.find(x => x.num === parseInt(d.match));
-          db.defense.push({
+          const m = P.matches.find(x => x.num === parseInt(d.match));
+          P.defense.push({
             id: uid(), match: parseInt(d.match) || null, oppChar: m ? m.oppChar : '',
             health: d.health === '' ? null : +d.health, round: d.round,
             attempt: d.attempt, offense: d.offense || '', result: d.result,
@@ -950,7 +996,7 @@ function renderDefense() {
           renderDefense();
         } }, 'Save rep'), msg))));
 
-  const reps = db.defense;
+  const reps = P.defense;
   const outcomeOf = r => OUT_ESCAPED.includes(r.result) ? 0 : OUT_HELD.includes(r.result) ? 1 : OUT_LOST.includes(r.result) ? 2 : 1;
   const groupStacks = keyFn => {
     const map = new Map();
@@ -1003,7 +1049,7 @@ function renderDefense() {
         h('td', {}, r.corner),
         h('td', { class: 'note-cell' }, r.note),
         h('td', {}, h('button', { class: 'rowbtn', onclick: () => {
-          db.defense = db.defense.filter(x => x.id !== r.id); saveDB(); renderDefense();
+          P.defense = P.defense.filter(x => x.id !== r.id); saveDB(); renderDefense();
         } }, '✕')))))))));
 }
 
@@ -1012,11 +1058,11 @@ let hitDraft = null;
 function renderHits() {
   const pane = panes.hits;
   pane.innerHTML = '';
-  const lastNum = db.matches.reduce((a, m) => Math.max(a, m.num), 0);
+  const lastNum = P.matches.reduce((a, m) => Math.max(a, m.num), 0);
   if (!hitDraft) hitDraft = { match: lastNum || '', round: null, type: null, reason: '', wakeup: null, panic: null, pdm: 0, note: '' };
   const d = hitDraft;
 
-  const reasons = [...new Set(db.hits.map(x => x.reason).filter(Boolean))].sort();
+  const reasons = [...new Set(P.hits.map(x => x.reason).filter(Boolean))].sort();
   const dl = h('datalist', { id: 'reasonList' }, reasons.map(r => h('option', { value: r })));
   const matchInput = h('input', { type: 'number', value: d.match, oninput: e => { d.match = e.target.value; } });
   const reasonInput = h('input', { type: 'text', list: 'reasonList', value: d.reason, placeholder: 'why did it land? (e.g. MASHING, Bad Throw Attempt)', oninput: e => { d.reason = e.target.value; } });
@@ -1040,8 +1086,8 @@ function renderHits() {
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn primary', onclick: () => {
           if (!d.reason.trim() && !d.type) { msg.textContent = 'Give it at least a type or a reason.'; return; }
-          const m = db.matches.find(x => x.num === parseInt(d.match));
-          db.hits.push({
+          const m = P.matches.find(x => x.num === parseInt(d.match));
+          P.hits.push({
             id: uid(), match: parseInt(d.match) || null, oppChar: m ? m.oppChar : '',
             health: null, round: d.round, type: d.type || '', reason: d.reason.trim(),
             wakeup: d.wakeup || '', panic: d.panic || '', pdm: d.pdm || 0, note: d.note.trim(),
@@ -1051,7 +1097,7 @@ function renderHits() {
           renderHits();
         } }, 'Save hit'), msg))));
 
-  const hits = db.hits;
+  const hits = P.hits;
   const norm = sx => sx.trim().toLowerCase();
   const reasonCounts = new Map();
   for (const x of hits) {
@@ -1114,7 +1160,7 @@ function renderHits() {
         h('td', { class: 'num' }, x.pdm || 0),
         h('td', { class: 'note-cell' }, x.note),
         h('td', {}, h('button', { class: 'rowbtn', onclick: () => {
-          db.hits = db.hits.filter(y => y.id !== x.id); saveDB(); renderHits();
+          P.hits = P.hits.filter(y => y.id !== x.id); saveDB(); renderHits();
         } }, '✕')))))))));
 }
 
@@ -1131,34 +1177,98 @@ function download(name, text, mime = 'text/csv') {
   document.body.append(a); a.click(); a.remove();
 }
 
+let undoState = null; // {json, label} — one-shot restore after a destructive action
+const dbSnapshot = () => JSON.stringify(db, (k, v) => k.startsWith('_') ? undefined : v);
+
+function loadSeedIntoActive() {
+  const seeded = parseSeed();
+  const existingIds = new Set(P.matches.map(m => m.id));
+  P.matches = [...seeded.matches.filter(m => !existingIds.has(m.id)), ...P.matches.filter(m => !String(m.id).startsWith('seed-'))];
+  // renumber anything logged after the seed so numbers stay unique
+  let n = 0;
+  for (const m of P.matches) { n++; if (!String(m.id).startsWith('seed-')) m.num = Math.max(m.num, n); }
+  const dIds = new Set(P.defense.map(x => x.id));
+  P.defense = [...seeded.defense.filter(x => !dIds.has(x.id)), ...P.defense.filter(x => !String(x.id).startsWith('seed-'))];
+  const hIds = new Set(P.hits.map(x => x.id));
+  P.hits = [...seeded.hits.filter(x => !hIds.has(x.id)), ...P.hits.filter(x => !String(x.id).startsWith('seed-'))];
+  db.seedDismissed = true;
+  saveDB(); logDraft = null; renderAll();
+}
+
 function renderData() {
   const pane = panes.data;
   pane.innerHTML = '';
-  computeSets(db.matches);
+  computeSets(P.matches);
+  const dataMsg = h('span', { class: 'hint' });
 
-  const seedBtn = h('button', { class: 'btn primary', onclick: () => {
-    const seeded = parseSeed();
-    if (db.matches.length && !confirm('This adds the 164 spreadsheet matches BEFORE your current data. Continue?')) return;
-    const existingIds = new Set(db.matches.map(m => m.id));
-    db.matches = [...seeded.matches.filter(m => !existingIds.has(m.id)), ...db.matches.filter(m => !String(m.id).startsWith('seed-'))];
-    // renumber anything logged after the seed so numbers stay unique
-    let n = 0;
-    for (const m of db.matches) { n++; if (!String(m.id).startsWith('seed-')) m.num = Math.max(m.num, n); }
-    const dIds = new Set(db.defense.map(x => x.id));
-    db.defense = [...seeded.defense.filter(x => !dIds.has(x.id)), ...db.defense.filter(x => !String(x.id).startsWith('seed-'))];
-    const hIds = new Set(db.hits.map(x => x.id));
-    db.hits = [...seeded.hits.filter(x => !hIds.has(x.id)), ...db.hits.filter(x => !String(x.id).startsWith('seed-'))];
-    db.seedDismissed = true;
-    saveDB(); logDraft = null; renderAll();
-  } }, 'Load spreadsheet history');
+  // ---- characters ----
+  const charMsg = h('span', { class: 'hint' });
+  const newInput = h('input', { type: 'text', list: 'newCharList', placeholder: 'e.g. Ken', style: 'max-width:180px' });
+  const charRows = Object.entries(db.profiles).map(([name, prof]) => {
+    const nameBtn = h('button', {
+      class: 'chip' + (name === db.active ? ' sel' : ''),
+      onclick: () => { if (name !== db.active) { setActive(name); renderAll(); } },
+    }, name);
+    const renameBtn = h('button', { class: 'rowbtn', title: 'Rename', onclick: () => {
+      const inp = h('input', { type: 'text', value: name, style: 'max-width:150px' });
+      const commit = () => {
+        const next = inp.value.trim();
+        if (!next || next === name) { renderData(); return; }
+        if (db.profiles[next]) { charMsg.textContent = `"${next}" already exists.`; return; }
+        const np = {};
+        for (const k of Object.keys(db.profiles)) np[k === name ? next : k] = db.profiles[k];
+        db.profiles = np;
+        if (db.active === name) db.active = next;
+        saveDB(); renderAll();
+      };
+      inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') commit(); if (ev.key === 'Escape') renderData(); });
+      inp.addEventListener('blur', commit);
+      nameBtn.replaceWith(inp); inp.focus(); inp.select();
+    } }, '✎');
+    const delBtn = armedRowBtn(`Delete ${name} and all its data`, () => {
+      undoState = { json: dbSnapshot(), label: `deleting ${name}` };
+      delete db.profiles[name];
+      if (!Object.keys(db.profiles).length) db.profiles.Main = emptyProfile();
+      if (!db.profiles[db.active]) setActive(Object.keys(db.profiles)[0]);
+      saveDB(); renderAll();
+    });
+    return h('div', { class: 'recent-item' },
+      nameBtn,
+      h('span', { class: 'who hint' },
+        `${prof.matches.length} matches · ${(() => { const sx = [...prof.matches].reverse().find(m => !m.placement); return sx ? `${fmt(lpAfter(sx))} ${trackOf(sx) === 'mr' ? 'MR · Master' : 'LP · ' + rankOf(lpAfter(sx)).name}` : 'not placed yet'; })()}`),
+      renameBtn, delBtn);
+  });
+  pane.append(h('div', { class: 'card' },
+    h('h3', {}, 'Characters'),
+    h('p', { class: 'sub' }, 'Each character has its own SF6 rank, so each keeps its own matches, LP/MR, placements, and labs. Switch anytime from the picker in the header.'),
+    h('div', { class: 'recent-list' }, charRows),
+    h('datalist', { id: 'newCharList' }, ROSTER.map(c => h('option', { value: c }))),
+    h('div', { class: 'btn-row', style: 'margin-top:10px' },
+      newInput,
+      h('button', { class: 'btn primary', onclick: () => {
+        const name = newInput.value.trim();
+        if (!name) { charMsg.textContent = 'Give the character a name.'; return; }
+        if (db.profiles[name]) { charMsg.textContent = `"${name}" already exists — switch to it instead.`; return; }
+        db.profiles[name] = emptyProfile();
+        setActive(name);
+        renderAll();
+        switchTab('log'); // fresh character starts in placement mode
+      } }, 'Start new character'),
+      charMsg)));
+
+  // ---- backup / seed ----
+  const seedBtn = P.matches.length
+    ? armedBtn('Load spreadsheet history', loadSeedIntoActive,
+        { confirmText: 'Adds 164 matches before current — click again', danger: false })
+    : h('button', { class: 'btn primary', onclick: loadSeedIntoActive }, 'Load spreadsheet history');
 
   pane.append(h('div', { class: 'card' },
-    h('h3', {}, 'Your data'),
-    h('p', { class: 'sub' }, `${db.matches.length} matches · ${db.defense.length} defense reps · ${db.hits.length} hits. Everything is stored in this browser (localStorage) — export a backup if you care about it.`),
+    h('h3', {}, `Your data — ${db.active}`),
+    h('p', { class: 'sub' }, `${P.matches.length} matches · ${P.defense.length} defense reps · ${P.hits.length} hits on ${db.active}. Everything is stored in this browser (localStorage) — export a backup if you care about it. Backups include every character.`),
     h('div', { class: 'btn-row' },
       seedBtn,
       h('button', { class: 'btn', onclick: () => {
-        download('sf6lab-backup.json', JSON.stringify(db, (k, v) => k.startsWith('_') ? undefined : v, 1), 'application/json');
+        download('sf6lab-backup.json', dbSnapshot(), 'application/json');
       } }, 'Export backup (JSON)'),
       (() => {
         const inp = h('input', { type: 'file', accept: '.json', style: 'display:none', onchange: e => {
@@ -1166,14 +1276,23 @@ function renderData() {
           if (!f) return;
           f.text().then(t => {
             const next = JSON.parse(t);
-            if (!Array.isArray(next.matches)) throw new Error('bad file');
-            if (!confirm(`Replace current data with backup (${next.matches.length} matches)?`)) return;
-            db = { ...loadDBDefaults(), ...next };
-            saveDB(); logDraft = null; defDraft = null; hitDraft = null; renderAll();
-          }).catch(() => alert('That file does not look like an SF6 Ranked Lab backup.'));
+            if (!next.profiles && !Array.isArray(next.matches)) throw new Error('bad file');
+            undoState = { json: dbSnapshot(), label: 'importing the backup' };
+            const theme = db.theme;
+            db = migrateDB(next);
+            if (db.theme == null) db.theme = theme;
+            setActive(db.active);
+            applyTheme(); renderAll();
+          }).catch(() => { dataMsg.textContent = 'That file does not look like an SF6 Ranked Lab backup — nothing was changed.'; });
         } });
         return h('label', {}, inp, h('span', { class: 'btn' }, 'Import backup (JSON)'));
-      })())));
+      })(),
+      dataMsg,
+      undoState ? h('button', { class: 'btn', onclick: () => {
+        db = migrateDB(JSON.parse(undoState.json));
+        undoState = null;
+        setActive(db.active); applyTheme(); renderAll();
+      } }, `Undo ${undoState.label}`) : null)));
 
   pane.append(h('div', { class: 'card' },
     h('h3', {}, 'Export CSV (spreadsheet-compatible)'),
@@ -1181,7 +1300,7 @@ function renderData() {
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn', onclick: () => {
         const rows = [['Date', 'Match Number', 'Win/Loss', 'LP', 'Gain/Loss', 'Rank', 'RD1', 'RD2', 'RD3', 'Opponent LP', 'Opponent Rank', 'Opponent Character', 'Series Wins', 'Series Losses', 'Notes']];
-        for (const m of db.matches) {
+        for (const m of P.matches) {
           const set = m._set;
           const isSetEnd = set && set.closed && set.games[set.games.length - 1] === m;
           const rankLbl = m.placement ? 'Placement' : trackOf(m) === 'mr' ? 'Master (MR)' : rankOf(m.lpBefore).name;
@@ -1197,34 +1316,43 @@ function renderData() {
       } }, 'Matches CSV'),
       h('button', { class: 'btn', onclick: () => {
         const rows = [['Match', 'Character', 'Health', 'Round', 'Defense Attempt', 'Opponent Offense', 'Result', 'Wakeup', 'In Corner', 'Notes']];
-        for (const r of db.defense) rows.push([r.match ?? '', r.oppChar, r.health ?? '', r.round ?? '', r.attempt, r.offense, r.result, r.wakeup, r.corner, r.note]);
+        for (const r of P.defense) rows.push([r.match ?? '', r.oppChar, r.health ?? '', r.round ?? '', r.attempt, r.offense, r.result, r.wakeup, r.corner, r.note]);
         download('sf6-defense.csv', toCSV(rows));
       } }, 'Defense CSV'),
       h('button', { class: 'btn', onclick: () => {
         const rows = [['Match', 'Character', 'Health', 'Round', 'Type of Hit', 'Reason for Hit', 'Wakeup', 'Panic', 'Poor Decision Meter', 'Notes']];
-        for (const x of db.hits) rows.push([x.match ?? '', x.oppChar, x.health ?? '', x.round ?? '', x.type, x.reason, x.wakeup, x.panic, x.pdm || 0, x.note]);
+        for (const x of P.hits) rows.push([x.match ?? '', x.oppChar, x.health ?? '', x.round ?? '', x.type, x.reason, x.wakeup, x.panic, x.pdm || 0, x.note]);
         download('sf6-hits.csv', toCSV(rows));
       } }, 'Hits CSV'))));
 
   pane.append(h('div', { class: 'card' },
     h('h3', {}, 'Danger zone'),
+    h('p', { class: 'sub' }, 'Destructive buttons ask for a second click instead of a popup, and leave an Undo (above) until you leave this tab.'),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'btn danger', onclick: () => {
-        if (confirm('Delete ALL data? This cannot be undone (export a backup first).') && confirm('Really sure?')) {
-          db = loadDBDefaults(); saveDB(); logDraft = null; defDraft = null; hitDraft = null; renderAll();
-        }
-      } }, 'Wipe everything'))));
+      armedBtn(`Clear ${db.active}'s data`, () => {
+        undoState = { json: dbSnapshot(), label: `clearing ${db.active}` };
+        db.profiles[db.active] = emptyProfile();
+        setActive(db.active);
+        renderAll();
+      }),
+      armedBtn('Wipe everything (all characters)', () => {
+        undoState = { json: dbSnapshot(), label: 'the wipe' };
+        const theme = db.theme;
+        db = migrateDB(null);
+        db.theme = theme; db.seedDismissed = true;
+        setActive('Main');
+        renderAll();
+      }))));
 }
-function loadDBDefaults() { return { matches: [], defense: [], hits: [], seedDismissed: false, theme: db?.theme ?? null }; }
 
 /* ---------- shell ---------- */
 function updatePill() {
   const pill = document.getElementById('lpPill');
   pill.innerHTML = '';
-  if (!db.matches.length) { pill.textContent = 'no matches yet'; return; }
+  if (!P.matches.length) { pill.textContent = 'no matches yet'; return; }
   const st = currentStatus();
   if (!st) {
-    const p = db.matches.filter(m => m.placement).length;
+    const p = P.matches.filter(m => m.placement).length;
     pill.append(h('b', {}, `placements ${Math.min(p, 10)}/10`), ' · not placed yet');
   } else if (st.track === 'mr') {
     pill.append(h('b', {}, fmt(st.value) + ' MR'), ' · Master');
@@ -1244,10 +1372,28 @@ function renderActive() {
   liveCharts = [];
   ({ log: renderLog, dash: renderDash, matches: renderMatches, defense: renderDefense, hits: renderHits, data: renderData })[activeTab]();
 }
+function updateProfileSel() {
+  const sel = document.getElementById('profileSel');
+  sel.innerHTML = '';
+  for (const name of Object.keys(db.profiles))
+    sel.append(h('option', { value: name, selected: name === db.active }, name));
+  sel.append(h('option', { value: '__new' }, '＋ New character…'));
+}
+document.getElementById('profileSel').addEventListener('change', e => {
+  if (e.target.value === '__new') {
+    updateProfileSel(); // snap the select back to the active character
+    switchTab('data');
+    return;
+  }
+  setActive(e.target.value);
+  renderAll();
+});
+
 function renderAll() {
   updatePill();
+  updateProfileSel();
   const banner = document.getElementById('seedBanner');
-  banner.hidden = !(db.matches.length === 0 && !db.seedDismissed);
+  banner.hidden = !(P.matches.length === 0 && !db.seedDismissed);
   renderActive();
 }
 
@@ -1257,7 +1403,7 @@ document.getElementById('tabs').addEventListener('click', e => {
 });
 document.getElementById('seedLoadBtn').addEventListener('click', () => {
   const seeded = parseSeed();
-  db.matches = seeded.matches; db.defense = seeded.defense; db.hits = seeded.hits;
+  P.matches = seeded.matches; P.defense = seeded.defense; P.hits = seeded.hits;
   db.seedDismissed = true;
   saveDB(); logDraft = null; renderAll();
 });

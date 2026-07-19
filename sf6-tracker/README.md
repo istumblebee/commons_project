@@ -12,6 +12,12 @@ running total, your rank (full Rookie→Master LP table), promotions/demotions,
 and the first-to-2 set scores are all derived. The auto-computed "new total" is
 editable if it ever drifts. Match numbers and dates fill themselves in.
 
+**Per-character profiles.** Each character you play has its own SF6 rank, so
+each gets its own profile — separate matches, LP/MR, placements, and labs.
+Switch characters from the picker in the header; start a new one from the Data
+tab (it begins in placement mode automatically). Existing single-character data
+migrates into a "Main" profile you can rename. Backups include every character.
+
 **Knows the whole ladder lifecycle:**
 
 - **Placements** — a fresh start begins in placement mode: log W/L only for the
@@ -40,6 +46,9 @@ editable if it ever drifts. Match numbers and dates fill themselves in.
   "Rematch" button that pre-fills the opponent for game 2/3 of a set.
 - Flags rows where the recorded result and LP change disagree (the original
   sheet has a few).
+- Destructive actions (wipe, clear/delete a character, delete a match) use a
+  click-again-to-confirm button plus a one-shot Undo — no browser popups, so
+  they work even in sandboxed embeds that block `confirm()`.
 - Light/dark theme, phone-friendly layout for logging between games.
 - Every chart has a table view; hover any mark for details.
 
