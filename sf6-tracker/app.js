@@ -7,10 +7,15 @@
 
 const LS_KEY = 'sf6lab:v1';
 
-const ROSTER = ['A.K.I.', 'Akuma', 'Blanka', 'C. Viper', 'Cammy', 'Chun-Li', 'Dee Jay',
-  'Dhalsim', 'E. Honda', 'Ed', 'Elena', 'Guile', 'JP', 'Jamie', 'Juri', 'Ken',
-  'Kimberly', 'Lily', 'Luke', 'M. Bison', 'Mai', 'Manon', 'Marisa', 'Rashid',
-  'Ryu', 'Sagat', 'Terry', 'Zangief'];
+// Full SF6 roster as of July 2026: base 18 + Years 1-3 DLC (through Ingrid),
+// plus the announced Year 4 fighters (Yasmine 8/2026, Arjun, Tifa, Bosch) so
+// they're ready to pick the day they drop. The log form also has a free-text
+// field for anyone Capcom adds after this list.
+const ROSTER = ['A.K.I.', 'Akuma', 'Alex', 'Arjun', 'Blanka', 'Bosch', 'C. Viper',
+  'Cammy', 'Chun-Li', 'Dee Jay', 'Dhalsim', 'E. Honda', 'Ed', 'Elena', 'Guile',
+  'Ingrid', 'JP', 'Jamie', 'Juri', 'Ken', 'Kimberly', 'Lily', 'Luke', 'M. Bison',
+  'Mai', 'Manon', 'Marisa', 'Rashid', 'Ryu', 'Sagat', 'Terry', 'Tifa', 'Yasmine',
+  'Zangief'];
 
 const ROUND_OPTS = ['V', 'P', 'OD', 'SA', 'CA', 'C'];
 const ROUND_HELP = 'Per round: who took it, and the finish shown on the vs screen. V = KO · P = Perfect · OD = Overdrive · SA = Super Art · CA = Critical Art · C = chip/time';
@@ -651,7 +656,18 @@ function renderLog() {
       renderLog();
     }, { small: true, allowNone: false }) : null;
 
-  const charChips = chipGroup(charOptions(), d.oppChar, v => { d.oppChar = v; }, { small: true });
+  const opts = charOptions();
+  const customInput = h('input', {
+    type: 'text', style: 'max-width:220px',
+    value: d.oppChar && !opts.includes(d.oppChar) ? d.oppChar : '',
+    placeholder: 'not listed? type the character…',
+    oninput: e => {
+      const v = e.target.value.trim();
+      d.oppChar = v || null;
+      if (v) charChips.setValue(null);
+    },
+  });
+  const charChips = chipGroup(opts, d.oppChar, v => { d.oppChar = v; customInput.value = ''; }, { small: true });
   const ncChip = chipGroup(['New Challenger (LP hidden)'], d.newChallenger ? 'New Challenger (LP hidden)' : null,
     v => { d.newChallenger = !!v; oppLPInput.disabled = !!v; if (v) { d.oppLP = ''; oppLPInput.value = ''; } }, { small: true });
   oppLPInput.disabled = d.newChallenger;
@@ -731,7 +747,7 @@ function renderLog() {
           !d.placement && h('div', { class: 'field' }, h('span', {}, 'New total (auto — fix if drifted)'), totalInput),
           h('div', { class: 'field' }, h('span', {}, d.track === 'mr' ? 'Opponent MR' : 'Opponent LP'), oppLPInput)),
         hint,
-        h('div', { class: 'field' }, h('span', {}, 'Opponent character (your most-faced first)'), charChips),
+        h('div', { class: 'field' }, h('span', {}, 'Opponent character (your most-faced first)'), charChips, customInput),
         h('div', { class: 'chip-row' }, ncChip, modernChip),
         h('div', { class: 'field' },
           h('span', { title: ROUND_HELP }, 'Rounds (optional) — who won each, and the finish (V · P · OD · SA · CA · C)'),
