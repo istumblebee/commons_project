@@ -1278,6 +1278,78 @@ function loadSeedIntoActive() {
   saveDB(); logDraft = null; renderAll();
 }
 
+/* ---------- CFN auto-sync ----------
+   cfn-watcher/watch.js (run on your gaming PC) writes cfn-sync.json; matches
+   land here either via file import or by polling the watcher's localhost
+   server. Each match is routed to the profile named after YOUR character. */
+const charKey = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const CHAR_BY_KEY = new Map(ROSTER.map(c => [charKey(c), c]));
+const normChar = s => CHAR_BY_KEY.get(charKey(s)) || String(s);
+
+function mergeCFN(payload) {
+  if (!payload || !Array.isArray(payload.matches)) throw new Error('not a cfn-sync file');
+  const list = payload.matches.slice().sort((a, b) => (a.playedAt || 0) - (b.playedAt || 0));
+  let added = 0, skipped = 0;
+  const touched = new Set();
+  for (const cm of list) {
+    const profName = cm.myChar ? normChar(cm.myChar) : db.active;
+    if (!db.profiles[profName]) db.profiles[profName] = emptyProfile();
+    const prof = db.profiles[profName];
+    const cfnId = cm.cfnId != null ? String(cm.cfnId) : null;
+    if (cfnId && prof.matches.some(m => m.cfnId === cfnId)) { skipped++; continue; }
+
+    const track = cm.myMR > 0 ? 'mr' : 'lp';
+    const val = track === 'mr' ? cm.myMR : cm.myLP;
+    const placement = track === 'lp' && (val == null || val < 0); // CFN reports no/negative LP during placements
+    let lpBefore = null, delta = null, anchor = false;
+    if (!placement) {
+      const prev = [...prof.matches].reverse().find(m => !m.placement && trackOf(m) === track);
+      if (prev) { lpBefore = lpAfter(prev); delta = val - lpBefore; }
+      else { lpBefore = val; delta = 0; anchor = true; }
+    }
+    prof.matches.push({
+      id: 'cfn-' + (cfnId || uid()), cfnId,
+      num: prof.matches.reduce((a, m) => Math.max(a, m.num), 0) + 1,
+      date: cm.playedAt ? new Date(cm.playedAt * 1000).toISOString().slice(0, 10) : todayISO(),
+      playedAt: cm.playedAt ?? null,
+      result: cm.result === 'W' ? 'W' : 'L', placement, track, lpBefore, delta,
+      rounds: Array.isArray(cm.rounds) ? cm.rounds.map(String) : [],
+      oppLP: (track === 'mr' ? cm.oppMR : cm.oppLP) ?? null, newChallenger: false,
+      oppChar: cm.oppChar ? normChar(cm.oppChar) : '?',
+      note: [cm.oppControl === 'M' ? 'Modern Controls' : '',
+        anchor ? 'CFN sync anchor — deltas start from the next match' : ''].filter(Boolean).join(' · '),
+    });
+    touched.add(profName);
+    added++;
+  }
+  if (added) saveDB();
+  return { added, skipped, profiles: [...touched] };
+}
+
+let cfnStatus = '';
+let cfnTimer = null;
+async function pollCFNWatcher() {
+  try {
+    const res = await fetch('http://127.0.0.1:8787/sync', { cache: 'no-store' });
+    if (!res.ok) throw new Error('http ' + res.status);
+    const { added, skipped, profiles } = mergeCFN(await res.json());
+    cfnStatus = added
+      ? `synced ${added} new match(es) into ${profiles.join(', ')} at ${new Date().toLocaleTimeString()}`
+      : `up to date (${skipped} known) at ${new Date().toLocaleTimeString()}`;
+    if (added) renderAll();
+    else if (activeTab === 'data') renderData();
+  } catch (e) {
+    cfnStatus = 'watcher not reachable — is "npm start" running in cfn-watcher/?';
+    if (activeTab === 'data') renderData();
+  }
+}
+window.pollCFNWatcher = pollCFNWatcher;
+function setCFNAuto(on) {
+  db.cfnAuto = on; saveDB();
+  clearInterval(cfnTimer); cfnTimer = null;
+  if (on) { cfnTimer = setInterval(pollCFNWatcher, 30_000); pollCFNWatcher(); }
+}
+
 function renderData() {
   const pane = panes.data;
   pane.innerHTML = '';
@@ -1338,6 +1410,28 @@ function renderData() {
         switchTab('log'); // fresh character starts in placement mode
       } }, 'Start new character'),
       charMsg)));
+
+  // ---- CFN auto-sync ----
+  const cfnMsg = h('span', { class: 'hint' }, cfnStatus);
+  const autoChip = chipGroup(['Auto-sync from local watcher'],
+    db.cfnAuto ? 'Auto-sync from local watcher' : null,
+    v => { setCFNAuto(!!v); renderData(); }, { small: true });
+  const cfnImport = (() => {
+    const inp = h('input', { type: 'file', accept: '.json', style: 'display:none', onchange: e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      f.text().then(t => {
+        const { added, skipped, profiles } = mergeCFN(JSON.parse(t));
+        cfnStatus = `imported ${added} new match(es)${profiles.length ? ' into ' + profiles.join(', ') : ''}, ${skipped} already known`;
+        renderAll(); switchTab('data');
+      }).catch(() => { cfnMsg.textContent = 'That does not look like a cfn-sync.json file — nothing was changed.'; });
+    } });
+    return h('label', {}, inp, h('span', { class: 'btn' }, 'Import cfn-sync.json'));
+  })();
+  pane.append(h('div', { class: 'card' },
+    h('h3', {}, 'CFN auto-sync'),
+    h('p', { class: 'sub' }, 'Run the companion watcher on your gaming PC (see cfn-watcher/ in the repo) and matches log themselves: result, LP/MR, opponent, rounds — routed to the right character automatically. Defense/hit labs and notes stay yours.'),
+    h('div', { class: 'btn-row' }, autoChip, cfnImport, cfnMsg)));
 
   // ---- backup / seed ----
   const gief = db.profiles.Zangief;
@@ -1504,5 +1598,6 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 applyTheme();
 saveDB(); // persist any load-time migration (profiles rename, round-sign refresh)
 renderAll();
+if (db.cfnAuto) setCFNAuto(true);
 document.body.append(h('footer', {},
   'SF6 Ranked Lab — data stays in your browser. LP thresholds: Rookie→Master per the in-game ladder; rank and set scores are derived, not typed.'));

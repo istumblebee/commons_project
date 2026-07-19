@@ -58,6 +58,19 @@ migrates into a "Main" profile you can rename. Backups include every character.
 - Light/dark theme, phone-friendly layout for logging between games.
 - Every chart has a table view; hover any mark for details.
 
+## CFN auto-sync (no more typing between games)
+
+`cfn-watcher/` is a companion tool you run on your gaming PC. It signs into
+Buckler's Boot Camp **with your own Capcom ID in a real browser window** (first
+run only; the session is kept locally) and polls your ranked battle log while
+you play. Every new match — result, LP/MR, opponent character and LP/MR,
+per-round wins with finish types, opponent control type — lands in
+`cfn-sync.json`. The tracker's Data tab then either auto-merges it every 30 s
+("Auto-sync from local watcher") or imports the file on demand. Matches route
+to the profile named after the character **you** played, and duplicates are
+dropped by CFN replay id. See `cfn-watcher/README.md` for setup and the
+one-time field-mapping verification.
+
 ## Your data
 
 - **Load spreadsheet history** (first-run banner or the Data tab) imports the
