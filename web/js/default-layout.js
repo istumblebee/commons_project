@@ -367,7 +367,7 @@ const DefaultLayouts = (() => {
                     dish('Avocado Toast', 'vegan', false, true, 2)
                 ], { style: 'walkalong', startEnd: 'right' }),
             station('fruit', 'Fruit & Yogurt', '#7fe0a0', 'dessert', [1528, 1680, 50, 150], 2, 25, 8,
-                P(1482, 1790, 1482, 1690), [
+                P(1482, 1700, 1482, 1880), [
                     dish('Fresh Fruit', 'vegan', true, true, 3),
                     dish('Yogurt & Berries', 'vegetarian', true, true, 1)
                 ]),

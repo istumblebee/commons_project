@@ -419,7 +419,7 @@ test('lab: every station that cannot keep up gets a fix, and equal gains follow 
 });
 
 test('lab: equal gains are listed with the bigger problem first, and unchanged days are not run twice', async () => {
-    const l = smallRoom(), f = l.floors[0]; f.stations[0].name = 'Big'; f.stations.push({ ...copy(f.stations[0]), id: 'cold', name: 'Small', x: 650 });
+    const l = smallRoom(), f = l.floors[0]; f.stations[0].name = 'Big'; f.stations.push({ ...copy(f.stations[0]), id: 'cold', name: 'Small', x: 650, queue: [{ x: 700, y: 115 }, { x: 960, y: 115 }] });
     const real = Lab.run, settings = SET(), asked = []; let r0 = null;
     const save = by => { const r = copy(r0); r.avgWaitTotal = Math.max(0, r.avgWaitTotal - by * 60); return r; };
     try {

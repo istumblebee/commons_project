@@ -27,6 +27,11 @@ function DiningEngineFactory() {
     const LINE_GAP = 0.62;     // average spacing between people in line
     const MAX_LINE_M = 34;     // longest line we will lay out
     const SLIDE_MAX = 7;       // furthest anyone slides along a row of chairs (m)
+    const BODY_GAP = 0.5;      // two people in a line are never closer than this, however the line bends
+    const STAIRS_FOOD = 45, STAIRS_AGAIN = 150; // seconds people would rather wait than change floors for food; and after a full line
+    const SOON_FULL = 1500;    // seconds counted against a line that will be full before we get there
+    const STAIRS_DISH = 150;   // the same with a tray of dirty dishes
+    const WITH_FRIENDS = 2000; // and to stay on the floor their friends eat on
     const ALONG_GAP = 0.6;     // spacing of people walking along a counter
     const ALONG_ACC = 1.2;     // how briskly they start and stop (m/s2)
 
@@ -59,6 +64,7 @@ function DiningEngineFactory() {
     // =====================================================================
     // Small helpers
     // =====================================================================
+    const feet = m => { const n = Math.max(1, Math.round(m * 3.281)); return `${n} ${n === 1 ? 'foot' : 'feet'} (${+m.toFixed(1)} m)`; }; // for messages
     const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
     const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const hyp = (x, y) => Math.sqrt(x * x + y * y);
@@ -256,12 +262,13 @@ function DiningEngineFactory() {
             }
             // walking through chairs is possible but nobody's first choice
             for (const s of seatPts) {
-                const c0 = Math.floor((s.x - 0.28) / CELL), c1 = Math.floor((s.x + 0.28) / CELL);
-                const r0 = Math.floor((s.y - 0.28) / CELL), r1 = Math.floor((s.y + 0.28) / CELL);
+                const c0 = Math.floor((s.x - 0.5) / CELL), c1 = Math.floor((s.x + 0.5) / CELL);
+                const r0 = Math.floor((s.y - 0.5) / CELL), r1 = Math.floor((s.y + 0.5) / CELL);
                 for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
                     if (r < 0 || c < 0 || r >= this.rows || c >= this.cols) continue;
                     const i = r * this.cols + c;
-                    if (this.cost[i] && hyp((c + 0.5) * CELL - s.x, (r + 0.5) * CELL - s.y) < 0.3) this.cost[i] = Math.max(this.cost[i], 3);
+                    const d = hyp((c + 0.5) * CELL - s.x, (r + 0.5) * CELL - s.y);
+                    if (this.cost[i] && d < 0.5) this.cost[i] = Math.max(this.cost[i], d < 0.3 ? 3 : 1.4); // and brushing past them is no fun either
                 }
             }
             this.label();
@@ -576,6 +583,8 @@ function DiningEngineFactory() {
             this.keep = [];     // [from, to] stretches where nobody may stand (right behind a serving spot)
             this.gaps = [];     // stretches left open because other people keep walking through
             this.cross = null;  // how often that happens, per 0.5 m
+            this.places = 1;    // how many people fit
+            this.after = null;  // where the line bends: first place behind each point that is BODY_GAP away from it
         }
         get maxS() { return (this.xs.length - 1) * LSTEP; }
         add(x, y) { this.xs.push(x); this.ys.push(y); }
@@ -593,8 +602,44 @@ function DiningEngineFactory() {
             }
             return s;
         }
-        tailS(gap) { const m = this.members; return this.place(m.length ? m[m.length - 1].lineS + (gap || LINE_GAP) : 0); }
-        full() { return this.tailS() > this.maxS; }
+        // where the next person stands, behind somebody at s
+        next(s, gap) {
+            let t = s + gap;
+            if (this.after) { const v = this.after[clamp(Math.ceil(s / LSTEP - 1e-6), 0, this.after.length - 1)]; if (v > t) t = v; }
+            return this.place(t);
+        }
+        tailS(gap) { const m = this.members; return m.length ? this.next(m[m.length - 1].lineS, gap || LINE_GAP) : this.place(0); }
+        // how many people fit
+        room() { let n = 0; for (let s = this.place(0); s <= this.maxS && n < 99; s = this.next(s, LINE_GAP)) n++; return n; }
+        // Spacing is counted along the line, but bodies need room for real. Where the line comes back
+        // past itself nobody stands, and round a tight bend people keep further apart.
+        settle() {
+            const X = this.xs, Y = this.ys, n = X.length, D2 = BODY_GAP * BODY_GAP, far = Math.round(1.1 / LSTEP), near = Math.round(0.5 / LSTEP);
+            const shut = this.folds(0);
+            for (const z of shut) this.keep.push([z[0] * LSTEP - 0.01, z[1] * LSTEP]);
+            let bends = false, most = 0; const A = new Float32Array(n);
+            for (let i = 0; i < n; i++) {
+                let back = 0; // the last place, for anybody standing between i - 1 and i, that is still too close
+                for (let j = Math.min(n - 1, i + far + 4), h = Math.max(0, i - 1); j >= i + near; j--) {
+                    const dx = X[j] - X[i], dy = Y[j] - Y[i], ex = X[j] - X[h], ey = Y[j] - Y[h];
+                    if (Math.min(dx * dx + dy * dy, ex * ex + ey * ey) < D2 - 1e-6) { back = j + 1; bends = true; break; }
+                }
+                A[i] = most = Math.max(most, back * LSTEP);
+            }
+            this.after = bends ? A : null;
+            this.places = this.room();
+        }
+        // stretches [from, to) in steps that come too close to an earlier part of the line
+        folds(from) {
+            const X = this.xs, Y = this.ys, n = X.length, D2 = 0.45 * 0.45, far = Math.round(1.1 / LSTEP), out = [];
+            for (let j = Math.max(from, far); j < n; j++) {
+                let hit = false;
+                for (let i = 0; i <= j - far; i++) { const dx = X[j] - X[i], dy = Y[j] - Y[i], q = dx * dx + dy * dy; if (q < D2) { hit = true; break; } i += Math.max(0, Math.floor((Math.sqrt(q) - 0.45) / LSTEP) - 1); }
+                if (!hit) continue;
+                const z = out[out.length - 1]; if (z && z[1] >= j - 1) z[1] = j + 1; else out.push([j, j + 1]);
+            }
+            return out;
+        }        full() { return this.tailS() > this.maxS; }
         // Somebody walked through the line at s. Do that often enough and the line learns to leave a gap.
         crossed(s) {
             if (!this.cross) this.cross = new Float32Array(Math.ceil(MAX_LINE_M / 0.5) + 4);
@@ -631,6 +676,9 @@ function DiningEngineFactory() {
             for (; d <= L + 1e-9; d += LSTEP) push(a.x + (b.x - a.x) * d / L, a.y + (b.y - a.y) * d / L);
             carry = L - (d - LSTEP);
         }
+        // a line that doubles back on top of itself has no room for people from there on
+        const bad = line.folds(0).find(z => (z[1] - z[0]) * LSTEP > 1.2);
+        if (bad) line.xs.length = line.ys.length = bad[0];
         line.drawn = line.xs.length * LSTEP;
         return blockedAt;
     }
@@ -654,6 +702,11 @@ function DiningEngineFactory() {
                     if (r >= 0 && c >= 0 && r < rows && c < cols && hyp((c + 0.5) * CELL - line.xs[i], (r + 0.5) * CELL - line.ys[i]) < R) own.add(r * cols + c);
             }
             own.delete(s);
+            // the first steps must lead away from the people already standing at the end
+            const bent = (x, y, L) => {
+                for (let i = n - 1, q = L; i >= 0 && q < 1.2; i--, q += LSTEP) if (q > 0.45 && hyp(x - line.xs[i], y - line.ys[i]) < Math.min(0.55, q * 0.9 - 0.2)) return true; // (cells are coarse)
+                return false;
+            };
             const need = (fussy < 0.1 ? Math.min(LIMIT, 13) : LIMIT) - line.maxS, len = Search.len;
             const gen = ++Search.gen, G = Search.g, came = Search.came, mark = Search.mark;
             // prefer to carry on in the direction the line already has
@@ -679,6 +732,7 @@ function DiningEngineFactory() {
                     if (!cost[j] || clear[j] < 0.27 || own.has(j) || (cost[j] >= 3 && line.maxS + L > 8)) continue;
                     if (dr && dc && (!cost[r * cols + nc] || !cost[nr * cols + c])) continue;
                     const d = dr && dc ? CELL * 1.4142 : CELL;
+                    if (L + d < 1.2 && bent((nc + 0.5) * CELL, (nr + 0.5) * CELL, L + d)) continue;
                     // what is in the way matters most near the front: lines are rarely that long
                     let ex = extra(j) + (cost[j] >= 3 ? 5 : 0); if (ex <= 15) ex *= 8 / (8 + S0 + L);
                     let w = 1 + ex + (clear[j] < 0.55 ? 0 : 0.35);
@@ -698,7 +752,7 @@ function DiningEngineFactory() {
             for (let pass = 0; pass < 6; pass++) pts = pts.map((p, i) => { // round off the grid's corners
                 if (!i || i === pts.length - 1) return p;
                 const a = pts[Math.max(0, i - 2)], b = pts[Math.min(pts.length - 1, i + 2)], x = (a.x + b.x + p.x) / 3, y = (a.y + b.y + p.y) / 3;
-                return grid.clr(x, y) >= 0.27 && !own.has(grid.idx(x, y)) ? { x, y } : p;
+                return grid.clr(x, y) >= 0.27 && !own.has(grid.idx(x, y)) && !(i < 7 && bent(x, y, i * CELL * 1.1)) ? { x, y } : p;
             });
             let carry = 0;
             for (let i = 1; i < pts.length; i++) {
@@ -977,10 +1031,11 @@ function DiningEngineFactory() {
             }
             for (const c of this.connectors) c.lines = c.ends.map(e => new Line(e.floor));
             for (const f of this.floors) this.layLines(f);
+            for (const o of [...this.connectors.flatMap(c => c.lines), ...this.restrooms.map(r => r.line)]) if (o.xs.length) o.settle();
             for (const st of this.stations) {
                 if (!st.reachable) continue;
-                this.keepClear(st);
-                const cap = Math.floor(st.line.maxS / LINE_GAP) + 1;
+                this.keepClear(st); st.line.settle();
+                const cap = st.line.places;
                 if (cap < 6) this.issue('warn', 'queue-short', `There is only room for about ${count(cap, 'person', 'people')} in line at "${st.name}".`, st.floor, st.front.x, st.front.y, st.id);
             }
             const open = this.stations.filter(s => s.reachable && !s.src.closed);
@@ -998,13 +1053,13 @@ function DiningEngineFactory() {
             const end = t.startEnd, other = end === 'left' ? 'right' : 'left', near = p => g.comp[g.nearCell(p.x, p.y, 0.3)];
             if (t.none || near(t) !== st.comp) {
                 // nowhere to walk: people take turns at the front of the line
-                say('walk-no-room', `There is no room to walk along "${st.name}", so people take turns at the front of the line. Clear about 1 m of floor in front of it.`, st.front);
+                say('walk-no-room', `There is no room to walk along "${st.name}", so people take turns at the front of the line. Clear about ${feet(1)} of floor in front of it.`, st.front);
                 Object.assign(t, { x: st.front.x, y: st.front.y, L: 0, none: false, skip: 0, cut: 0, stuck: true });
             }
             st.track = t;
             const far = trackAt(t, t.L);
-            if (t.skip > 0.35) say('walk-start-blocked', `People cannot stand at the ${end} end of "${st.name}", because something is in the way. They start ${t.skip.toFixed(1)} m further along.`, t);
-            if (t.cut > 0.35) say('walk-end-blocked', `Something is in the way along "${st.name}". People leave the counter ${t.cut.toFixed(1)} m before its ${other} end.`, far);
+            if (t.skip > 0.35) say('walk-start-blocked', `People cannot stand at the ${end} end of "${st.name}", because something is in the way. They start ${feet(t.skip)} further along.`, t);
+            if (t.cut > 0.35) say('walk-end-blocked', `Something is in the way along "${st.name}". People leave the counter ${feet(t.cut)} before its ${other} end.`, far);
             // a step past the far end, so that nobody turns round into the next person
             t.past = null;
             for (const [a, o] of [[0.6, 0.2], [0.5, 0.45], [0.45, 0], [0.3, 0.6]]) {
@@ -1012,9 +1067,9 @@ function DiningEngineFactory() {
                 if (g.ok(p.x, p.y) && near(p) === st.comp && g.sees(far.x, far.y, p.x, p.y, false)) { t.past = p; break; }
             }
             if (t.L > 1) {
-                if (this.deadEnd(st, g, far)) say('walk-dead-end', `The ${other} end of "${st.name}" is a dead end: people who are done have to squeeze back past everyone else. Leave about 1 m of floor free there.`, far);
+                if (this.deadEnd(st, g, far)) say('walk-dead-end', `The ${other} end of "${st.name}" is a dead end: people who are done have to squeeze back past everyone else. Leave about ${feet(1)} of floor free there.`, far);
                 const d = hyp(st.front.x - t.x, st.front.y - t.y);
-                if (d > 3) say('walk-line-far', `The line for "${st.name}" begins ${d.toFixed(1)} m from its ${end} end, where people start. Redraw the line so that it begins just before that end.`, st.front);
+                if (d > 3) say('walk-line-far', `The line for "${st.name}" begins ${feet(d)} from its ${end} end, where people start. Redraw the line so that it begins just before that end.`, st.front);
             } else if (!t.stuck) say('walk-short', `"${st.name}" is only long enough for ${t.L >= ALONG_GAP ? 'two people' : 'one person'} at a time.`, t, 'info');
             const n = Math.floor(t.L / ALONG_GAP + 1e-6) + 1;
             for (let i = 0; i < n; i++) st.spots.push({ ...trackAt(t, n > 1 ? t.L * i / (n - 1) : t.L / 2), fx: t.fx, fy: t.fy, who: null });
@@ -1309,7 +1364,7 @@ function DiningEngineFactory() {
             this.layout = layout;
             this.settings = Object.assign({}, DEFAULT_SETTINGS, settings);
             this.seed = opts.seed == null ? 1 : opts.seed;
-            this.arrivalRng = makeRng(mixSeed(this.seed, 77)); this.budget = -Math.log(1 - this.arrivalRng());
+            this.due = null; this.owed = 0; this.replans = 0; // arrivals
             this.time = 0; this.done = false; this.stepNo = 0;
             this.agents = []; this.nextId = 1; this.pending = [];
             this.issues = this.world.issues;
@@ -1359,19 +1414,40 @@ function DiningEngineFactory() {
             const s = this.settings;
             return t < s.durationMin * 60 ? Math.max(0, +s.arrivalRates[Math.floor(t / 60 / s.binMin)] || 0) : 0;
         }
+        // The arrivals chart is a head count, not a guess: every stretch of the chart brings as many
+        // students as it says (groups can shift one or two to the next stretch, never in total). Who
+        // comes together and at what moment is up to the seed, whatever the step size.
+        planArrivals(from) {
+            const s = this.settings, bin = s.binMin * 60, end = s.durationMin * 60, k = Math.floor(from / bin + 1e-9), to = Math.min((k + 1) * bin, end);
+            const rate = this.rateAt(from), more = to < end - 1e-6 && this.rateAt(to + 1e-3) > 0, R = makeRng(mixSeed(mixSeed(this.seed, 77), k * 97 + this.replans)), mix = this.partyMix();
+            const owed = this.owed + rate * (to - from) / 60, sizes = [];
+            let left = rate > 0 ? Math.round(owed) : 0; this.owed = owed;
+            while (left > 0) {
+                let size = R.weighted(mix, m => m[1])[0];
+                if (size > left) { if (!more) size = left; else if (size - left > left) break; } // whichever comes closer
+                sizes.push(size); left -= size; this.owed -= size;
+            }
+            // somewhere in the stretch, each group on its own
+            const at = sizes.map(() => from + R() * (to - from)).sort((p, q) => p - q);
+            this.due = { from, to, rate, bin, end, groups: sizes.map((size, i) => ({ at: at[i], size, door: R.weighted(this.world.entrances, d => d.weight) || this.world.entrances[0], gaps: Array.from({ length: size }, () => R.range(0.5, 1.1)) })) };
+        }
         arrive(dt) {
-            const R = this.arrivalRng, doors = this.world.entrances;
-            if (doors.length) {
-                // Poisson arrivals: spend an exponential "budget" as time passes, so the
-                // same seed gives the same arrivals whatever the step size
-                this.budget -= this.rateAt(this.time) / 60 * dt / this.avgParty;
-                while (this.budget <= 0) {
-                    this.budget -= Math.log(1 - R());
-                    const size = R.weighted(this.partyMix(), m => m[1])[0];
-                    const door = R.weighted(doors, d => d.weight) || doors[0];
-                    const party = { size, members: [], table: null };
-                    let at = this.time;
-                    for (let i = 0; i < size; i++) { this.pending.push({ at, door, party }); at += R.range(0.5, 1.1); }
+            const s = this.settings;
+            if (this.world.entrances.length) {
+                let p = this.due;
+                if (p && this.time < p.to && (p.rate !== this.rateAt(this.time) || p.bin !== s.binMin * 60 || p.end !== s.durationMin * 60)) { // the chart was changed while running
+                    for (const g of p.groups) this.owed += g.size;
+                    this.owed -= p.rate * (p.to - this.time) / 60; this.replans++; this.planArrivals(this.time); p = this.due;
+                }
+                for (;;) {
+                    while (p && p.groups.length && p.groups[0].at <= this.time) {
+                        const g = p.groups.shift(), party = { size: g.size, members: [], table: null, home: null };
+                        let at = g.at;
+                        for (let i = 0; i < g.size; i++) { this.pending.push({ at, door: g.door, party }); at += g.gaps[i]; }
+                    }
+                    const from = p ? p.to : 0;
+                    if (from > this.time || from >= s.durationMin * 60 - 1e-6) break;
+                    this.planArrivals(p && from < this.time - s.binMin * 60 ? this.time : from); p = this.due;
                 }
             }
             for (let i = 0; i < this.pending.length;) {
@@ -1400,7 +1476,7 @@ function DiningEngineFactory() {
                 react: rng.range(0.12, 0.35), taste: {}, party, seat: null,
                 state: 'deciding', mode: 'walk', dest: null, path: null, via: null, timer: rng.range(0.3, 1.5), next: null,
                 stn: null, spot: null, line: null, lineS: 0, lineMove: false, joinT: 0, waited: 0, checkT: 0,
-                slowT: 0, repathT: 0, seeT: 0, squeeze: 1, browse: null, saw: false, balks: 0, avoid: new Set(),
+                slowT: 0, repathT: 0, seeT: 0, squeeze: 1, browse: null, saw: false, balks: 0, turned: false, hops: 0, seekT: 0, doneT: 0, from: null, avoid: new Set(),
                 item: null, ate: false, course: 'meal', rounds: 0, wantsDrink: false, seatWaitT: 0,
                 inT: this.time, waitT: 0, walkT: 0, ride: null, log: [], thoughts: [],
                 // declared up front so every agent has the same shape (much faster)
@@ -1496,6 +1572,8 @@ function DiningEngineFactory() {
         updateCrowd() {
             if (this.time < this.crowdAt) return;
             this.crowdAt = this.time + 1;
+            for (const s of this.stations) s.coming = 0;
+            for (const a of this.agents) if (a.state === 'toLine') a.stn.coming++;
             for (const f of this.world.floors) for (const l of f.lines) l.updateGaps();
             for (const f of this.world.floors) { const g = f.grid; for (const i of g.crowdCells) g.crowd[i] = 0; g.crowdCells.length = 0; }
             for (const a of this.agents) {
@@ -1791,7 +1869,7 @@ function DiningEngineFactory() {
         updateLine(line, dt) {
             const M = line.members;
             for (let i = 0; i < M.length; i++) {
-                const a = M[i], want = line.place(i ? M[i - 1].lineS + a.gap : 0), gap = a.lineS - want;
+                const a = M[i], want = i ? line.next(M[i - 1].lineS, a.gap) : line.place(0), gap = a.lineS - want;
                 if (!a.lineMove && gap > 0.22) { a.lineLag += dt; if (a.lineLag > a.react) a.lineMove = true; }
                 if (a.lineMove) {
                     if (gap <= 0.02) { a.lineMove = false; a.lineLag = 0; }
@@ -2025,10 +2103,10 @@ function DiningEngineFactory() {
             const allowed = k => c.dir === 'both' || (c.dir === 'up') === (k === 0);
             const waiting = k => allowed(k) ? c.lines[k].members.length : 0;
             car.timer -= dt;
-            const E = c.ends[car.at], cols = Math.max(1, Math.floor(E.width / 0.5));
+            const E = c.ends[car.at], pad = Math.min(0.32, E.width / 2, E.depth / 2), cols = 1 + Math.max(0, Math.floor((E.width - pad * 2) / 0.45)); // clear of the walls
             // where rider number i stands, on the floor the car is at
-            const slot = i => { const u = ((i % cols) + 0.5) / cols - 0.5, v = Math.min(E.depth - 0.25, (Math.floor(i / cols) + 0.5) * 0.45);
-                return { x: E.far.x + E.n[0] * v + E.t[0] * u * E.width, y: E.far.y + E.n[1] * v + E.t[1] * u * E.width }; };
+            const slot = i => { const u = cols > 1 ? ((i % cols) / (cols - 1) - 0.5) * (E.width - pad * 2) : 0, v = Math.min(E.depth - pad, pad + Math.floor(i / cols) * 0.45);
+                return { x: E.far.x + E.n[0] * v + E.t[0] * u, y: E.far.y + E.n[1] * v + E.t[1] * u }; };
             let busy = false, getOff = null;
             for (const a of car.riders) {
                 const r = a.ride;
@@ -2075,7 +2153,7 @@ function DiningEngineFactory() {
         // ---------- restrooms ----------
         // seconds until a stall is free for somebody who joins the line now
         roomWait(r) { const n = r.line.members.length + 1 - (r.stalls - r.inside.length - (r.passing && r.passing.state === 'toDoor' ? 1 : 0)); return n > 0 ? n * r.mean / r.stalls : 0; }
-        // Which one, if any? `then` = what comes after: 'first' (food), 'dishes' or 'leave'.
+        // Which one, if any? `then` = when: 'first' (before food), 'dishes' (after returning them) or 'leave'.
         pickRestroom(a, then, not) {
             let best = null, bc = 600; // nobody spends ten minutes getting there
             const home = r => this.world.exits.reduce((m, e) => { if (!e.field) e.field = distanceField(this.world.floors[e.floor].grid, e.x, e.y); return Math.min(m, this.costTo(r, e, a.stepFree)); }, Infinity) / a.speed;
@@ -2104,7 +2182,7 @@ function DiningEngineFactory() {
         }
         afterRestroom(a) {
             const next = a.wcNext; a.room = null; a.wcNext = '';
-            if (next === 'first') this.startMeal(a); else if (next === 'dishes') this.bringDishes(a); else this.leave(a);
+            if (next === 'first') this.startMeal(a); else if (next === 'dishes') this.afterDishes(a); else this.leave(a);
         }
         // The line is hopeless: try another one, or do without.
         skipRestroom(a, r) {
@@ -2156,12 +2234,40 @@ function DiningEngineFactory() {
                 (kind === 'dish' || s.menu.some(m => canEat(a.diet, m))));
         }
         costTo(a, target, stepFree) { return this.world.route(a, target, stepFree || a.stepFree, p => p.conn.delay).cost; }
+        // How much people would rather not change floors for this, in seconds.
+        stairs(a, s) {
+            const kind = s.kind, home = a.party.size > 1 && a.course === 'meal' ? a.party.home : null;
+            let c = 0;
+            if (s.floor !== a.floor) c = kind === 'dish' ? STAIRS_DISH : kind === 'food' ? (a.turned ? STAIRS_AGAIN * (1 + a.hops) : STAIRS_FOOD) : 0;
+            if (kind === 'food' && home != null && s.floor !== home) c += WITH_FRIENDS;
+            return c;
+        }
+        // Before going hungry: whatever takes least long, even on another floor (but only once).
+        quickest(a) {
+            let best = null, bt = a.patience * 1.2;
+            for (const s of this.options(a, 'food')) if (!s.line.full() && (s.floor === a.floor || !a.hops)) { const t = this.expectedWait(s) + s.coming * 0.6 * this.perPerson(s) + this.costTo(a, s.front) / a.speed; if (t < bt) { bt = t; best = s; } }
+            return best;
+        }
+        // The first of a group to pick a place decides on which floor they all eat.
+        settleOn(a, s) { if (s.kind === 'food' && a.course === 'meal' && a.party.home == null) a.party.home = s.floor; }
         choose(a, kind, informed) {
-            let best = null, bs = -Infinity;
-            for (const s of this.options(a, kind)) {
+            let best = null, bs = -Infinity, list = this.options(a, kind);
+            if (kind === 'food' && a.turned && a.hops) { // been to the other floor already, and it is full there too: no more stairs
+                const here = this.stations.filter(s => s.open && s.kind === kind && s.floor === a.floor && s.menu.some(m => canEat(a.diet, m)));
+                const fresh = here.filter(s => !a.avoid.has(s.id));
+                if (fresh.length) list = fresh;
+                else if (here.length) { // go round once more, as long as they feel like it
+                    if (this.time - a.seekT > a.patience) return null;
+                    for (const s of here) if (s !== a.stn) a.avoid.delete(s.id);
+                    list = here;
+                }
+            }
+            for (const s of list) {
                 const walk = this.costTo(a, s.front) / a.speed;
                 if (!(walk < Infinity)) continue;
-                const wait = s.line.full() ? 3600 : this.expectedWait(s);
+                // others are already heading there: it will be longer, or full, by the time we arrive
+                let wait = this.expectedWait(s) + (informed ? s.coming * 0.6 * this.perPerson(s) : 0);
+                if (s.line.full()) wait = kind === 'dish' ? wait + 150 : 3600; else if (kind !== 'dish' && s.line.members.length + s.coming * 0.7 >= s.line.places) wait += SOON_FULL;
                 let v;
                 if (kind === 'food') {
                     let pop = 0;
@@ -2169,13 +2275,16 @@ function DiningEngineFactory() {
                     v = 320 * a.taste[s.id] * Math.sqrt(pop) - wait * (informed ? 1 : 0.35) - walk * 0.8;
                 } else if (kind === 'drinks' && a.seat) v = -wait - walk * 1.2 - this.world.route(s.front, a.seat, a.stepFree).cost / a.speed * 1.2;
                 else v = -wait - walk * 1.2 + (kind === 'dessert' ? 40 * a.taste[s.id] : 0);
+                v -= this.stairs(a, s);
                 if (v > bs) { bs = v; best = s; }
             }
             return best;
         }
         goStation(a, s) {
             if (s.kind !== 'dish') this.note(a, `Headed for ${s.name}`);
-            a.stn = s; a.state = 'toLine'; a.saw = false; a.mode = 'walk';
+            this.settleOn(a, s);
+            if (s.kind === 'food' && s.floor !== a.floor) a.hops++;
+            a.stn = s; a.state = 'toLine'; a.saw = false; a.mode = 'walk'; s.coming++;
             this.goTo(a, a.floor === s.floor ? { floor: s.floor, ...s.line.at(Math.min(s.line.tailS(a.gap), s.line.maxS)) } : s.front);
         }
         leaveHungry(a, why) {
@@ -2190,7 +2299,7 @@ function DiningEngineFactory() {
             if (kind === 'drinks') { a.wantsDrink = false; this.findSeat(a); return; }
             if (kind === 'dish' || kind === 'dessert') { if (kind === 'dish' && !this.options(a, 'dish').length) { this.leave(a); return; } if (kind === 'dessert') { this.leave(a); return; } }
             a.avoid.add(s.id);
-            const o = this.choose(a, kind, true);
+            const o = kind === 'food' && a.ate && a.turned ? null : this.choose(a, kind, true); // seconds are not worth a tour of the building
             if (o) this.goStation(a, o);
             else if (kind === 'food' && !a.ate) this.leaveHungry(a, this.optionsAtAll(a) ? 'lines' : 'options');
             else this.leave(a);
@@ -2198,11 +2307,12 @@ function DiningEngineFactory() {
         optionsAtAll(a) { return this.stations.some(s => s.open && s.kind === 'food' && s.menu.some(m => canEat(a.diet, m))); }
 
         startMeal(a) {
+            a.seekT = this.time;
             const o = this.options(a, 'food');
             if (!o.length) { this.leaveHungry(a, 'options'); return; }
             if (!a.decisive && o.length > 1 && a.course === 'meal') {
                 // look at two or three places, nearest first with some whim
-                const list = o.map(s => ({ s, c: this.costTo(a, s.front) + a.rng() * 14 })).filter(e => e.c < Infinity).sort((p, q) => p.c - q.c);
+                const list = o.map(s => ({ s, c: this.costTo(a, s.front) + this.stairs(a, s) * a.speed + a.rng() * 14 })).filter(e => e.c < Infinity).sort((p, q) => p.c - q.c);
                 a.browse = list.slice(0, 2 + (a.rng() < 0.4 ? 1 : 0)).map(e => e.s);
                 if (a.browse.length) { this.nextBrowse(a); return; }
             }
@@ -2210,7 +2320,8 @@ function DiningEngineFactory() {
             if (s) this.goStation(a, s); else this.leaveHungry(a, 'lines');
         }
         nextBrowse(a) {
-            const s = a.browse.shift(), F = this.world.floors[s.floor], g = F.grid;
+            const s = a.browse.shift(); this.settleOn(a, s);
+            const F = this.world.floors[s.floor], g = F.grid;
             // stand back from the counter, out of the way of the line
             const b = s.box; let nx = s.front.x - b.cx, ny = s.front.y - b.cy; const l = hyp(nx, ny) || 1; nx /= l; ny /= l;
             let best = null, bs = Infinity;
@@ -2222,12 +2333,21 @@ function DiningEngineFactory() {
                 let sc = g.crowd[j] * 2 + Math.abs(side) * 0.1 + F.busy[j] * 2;
                 if (sc < bs) { bs = sc; best = { floor: s.floor, x, y }; }
             }
+            if (!best) { // no room to stand back: look on from beside the end of the line
+                const l = s.line, u = Math.min(l.tailS(), l.maxS), p = l.at(u), q = l.at(Math.max(0, u - 0.4)), k = hyp(p.x - q.x, p.y - q.y) || 1, tx = (p.x - q.x) / k, ty = (p.y - q.y) / k;
+                for (let i = 0; i < 16; i++) {
+                    const side = (i % 2 ? 1 : -1) * a.rng.range(0.6, 1.6), back = a.rng.range(-0.8, 1.2), x = p.x + tx * back - ty * side, y = p.y + ty * back + tx * side, j = g.idx(x, y);
+                    if (!g.ok(x, y) || g.comp[j] !== s.comp || g.cost[j] >= 3) continue;
+                    const sc = g.crowd[j] * 2 + F.busy[j] * 4 + Math.abs(back) * 0.3; if (sc < bs) { bs = sc; best = { floor: s.floor, x, y }; }
+                }
+                if (!best) best = { floor: s.floor, x: p.x, y: p.y };
+            }
             a.stn = s; a.state = 'browsing';
-            this.goTo(a, best || { floor: s.floor, x: s.front.x, y: s.front.y, field: s.front.field });
+            this.goTo(a, best);
         }
 
         served(a, s) {
-            a.stn = null; a.avoid.clear(); a.balks = 0;
+            a.stn = null; a.avoid.clear(); a.balks = 0; a.turned = false; a.hops = 0; a.from = this.leftAt(s);
             if (s.kind === 'dish') { this.note(a, 'Returned dishes'); this.afterDishes(a); return; }
             const ok = s.menu.filter(m => canEat(a.diet, m));
             const item = a.rng.weighted(ok, m => +m.pop || 1) || ok[0];
@@ -2248,6 +2368,14 @@ function DiningEngineFactory() {
             this.findSeat(a);
         }
 
+        // where people come away from a station: past the far end of a salad bar
+        leftAt(s) {
+            const p = s.track && s.track.past;
+            if (!p) return s.front;
+            if (!s.leftAt) { const g = this.world.floors[s.floor].grid, q = g.legal(p.x, p.y, 1, s.comp); s.leftAt = q ? { floor: s.floor, x: q.x, y: q.y, field: distanceField(g, q.x, q.y) } : s.front; }
+            return s.leftAt;
+        }
+
         // ---------- seats ----------
         findSeat(a) {
             if (a.seat || this.claimSeat(a)) { this.walkToSeat(a); return; } // a friend may have saved one
@@ -2263,7 +2391,8 @@ function DiningEngineFactory() {
         claimSeat(a) {
             const mates = a.party.members.filter(m => m !== a && m.state !== 'gone' && m.state !== 'leaving' && !m.seat && !m.seated && a.course === 'meal' && m.course === 'meal');
             const need = 1 + mates.length, stepFree = a.stepFree || mates.some(m => m.stepFree);
-            const from = { floor: a.floor, x: a.x, y: a.y };
+            const from = { floor: a.floor, x: a.x, y: a.y, field: a.from && a.from.floor === a.floor ? a.from.field : null }; // distances as people walk, not through walls
+            const group = a.party.size > 1 && a.course === 'meal' ? a.party.home : null;
             // where are friends already sitting?
             const home = a.party.members.find(m => m !== a && m.seat && (m.state === 'eating' || m.state === 'lingering' || m.state === 'toSeat'));
             let best = null, bs = Infinity;
@@ -2273,7 +2402,7 @@ function DiningEngineFactory() {
                 if (!free) continue;
                 const r = this.world.route(from, t.probe, stepFree, p => p.conn.delay);
                 if (r.cost === Infinity) continue;
-                let sc = r.cost + a.rng() * 9;
+                let sc = r.cost + a.rng() * 9 + (t.floor === a.floor ? 0 : 12) + (group != null && t.floor !== group ? 60 : 0); // not up the stairs with a tray
                 if (free - hard < need) sc += 4; // somebody would have to squeeze in
                 if (free < need) sc += 25 * (need - free);
                 if (home && home.seat.table === t) sc -= 200;
@@ -2288,7 +2417,7 @@ function DiningEngineFactory() {
             const climb = s => {
                 let n = 0; if (s.slide) for (const o of s.slide.past) if (o.who && !a.party.members.includes(o.who)) n++;
                 let c = s.slide ? 0.5 + n * 0.8 - (n ? 0 : Math.min(0.9, s.slide.len * 0.3)) : 0;
-                for (const o of s.blocks) if (!o.who) { c += 0.6; break; }
+                let shut = 0; for (const o of s.blocks) if (!o.who) shut++; if (shut) c += 0.6 + (shut - 1) * 0.3;
                 return c;
             };
             // sit next to each other: take the tightest cluster around one chair
@@ -2376,8 +2505,16 @@ function DiningEngineFactory() {
                 if (q.out) { this.freeSeat(a); this.doneEating(a); } else this.sitDown(a);
             }
         }
+        // The dish return on this floor is packed: stay put for a few minutes instead of standing around with a tray.
+        dishesJam(a) {
+            let any = false;
+            for (const s of this.stations) if (s.kind === 'dish' && s.open && s.floor === a.floor) { any = true; if (s.line.members.length + s.coming < s.line.places - 3) return false; }
+            if (!any || this.time - a.doneT > 480) return false;
+            return true;
+        }
         // Finished: get up, if need be along the row.
         getUp(a) {
+            if (!a.up) { if (!a.doneT) a.doneT = this.time; if (this.dishesJam(a)) return; a.doneT = 0; }
             if (!a.seat.slide) { this.doneEating(a); return; }
             a.up = true;
             if (this.rowClear(a, true)) { a.state = 'gettingUp'; this.startSlide(a, true); }
@@ -2387,7 +2524,6 @@ function DiningEngineFactory() {
         doneEating(a) {
             this.freeSeat(a); a.seated = true;
             if (a.course === 'dessert') { this.leave(a); return; }
-            if (a.course === 'meal' && this.needsRestroom(a, 'dishes')) return;
             this.bringDishes(a);
         }
         bringDishes(a) {
@@ -2395,6 +2531,7 @@ function DiningEngineFactory() {
             if (d) this.goStation(a, d); else this.afterDishes(a);
         }
         afterDishes(a) {
+            if (this.needsRestroom(a, 'dishes')) return;
             const set = this.settings, r = a.rng();
             if (a.rounds < 2) {
                 if (r < set.pDessert) { const s = this.choose(a, 'dessert', true); if (s) { a.rounds++; a.course = 'dessert'; this.goStation(a, s); return; } }
@@ -2484,10 +2621,11 @@ function DiningEngineFactory() {
                         const limit = s.kind === 'food' ? a.patience * 0.85 : s.kind === 'dish' ? 1e9 : a.patience * 0.35;
                         if ((w > limit || full) && a.balks < 3) {
                             a.balks++; a.avoid.add(s.id);
-                            const alt = s.kind === 'food' ? this.choose(a, 'food', true) : null;
+                            const first = s.kind === 'food' ? this.choose(a, 'food', true) : null;
                             if (s.kind !== 'food' && s.kind !== 'dish') { s.balked++; this.rethink(a, s); break; }
-                            if (alt && (full || this.expectedWait(alt) < w * 0.75)) {
-                                s.balked++; this.think(a, 'long:' + s.id, `The line at ${s.name} is too long`, 'bad');
+                            const last = !a.ate && s.kind === 'food' && w > a.patience * 1.7 ? this.quickest(a) : null, alt = full || (first && this.expectedWait(first) < w * 0.75) ? first : last;
+                            if (alt) {
+                                s.balked++; a.turned = true; this.think(a, 'long:' + s.id, `The line at ${s.name} is too long`, 'bad');
                                 this.note(a, `Skipped ${s.name}, line too long`); this.goStation(a, alt); break;
                             }
                             a.avoid.delete(s.id);
@@ -2499,7 +2637,7 @@ function DiningEngineFactory() {
                         if (p) { a.joinT = this.time; this.stepUp(a, s, p); break; }
                     }
                     if (this.approach(a, s.line, dt)) { a.state = 'inLine'; this.note(a, `Joined the line at ${s.name} (${s.line.members.length - 1} ahead)`); }
-                    else if (s.line.full() && a.slowT > 8) { a.slowT = 0; if (s.kind === 'food') { s.balked++; this.rethink(a, s); } }
+                    else if (s.line.full() && a.slowT > 8) { a.slowT = 0; if (s.kind === 'food') { s.balked++; a.turned = true; this.think(a, 'long:' + s.id, `The line at ${s.name} is too long`, 'bad'); this.note(a, `No room in the line at ${s.name}`); this.rethink(a, s); } }
                     else if (a.slowT > 15 && s.kind !== 'dish') { a.slowT = 0; s.balked++; this.note(a, `Could not get through to the line at ${s.name}`); this.rethink(a, s); }
                     break;
                 }
@@ -2563,8 +2701,8 @@ function DiningEngineFactory() {
                     if (a.up) { this.getUp(a); break; } // waiting for the row to clear
                     if (a.timer <= 0 || a.checkT > 1) {
                         a.checkT = 0;
-                        // wait for friends who are still eating, or who have gone to the restroom first
-                        if (a.timer <= 0 || !a.party.members.some(m => m !== a && ((m.state === 'eating' && m.seat && m.seat.table === a.seat.table) || (m.room && m.wcNext === 'dishes' && m.ateAt === a.seat.table)))) this.getUp(a);
+                        // wait for friends who are still eating
+                        if (a.timer <= 0 || !a.party.members.some(m => m !== a && ((m.state === 'eating' && m.seat && m.seat.table === a.seat.table)))) this.getUp(a);
                     }
                     break;
                 case 'leaving':

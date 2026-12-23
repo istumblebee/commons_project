@@ -94,7 +94,7 @@ test('validate() on walk-along counters', () => {
     const msg = (o, code) => { const i = E.validate(saladRoom(o)).find(q => q.code === code); assert.ok(i, `${code} not in ${codes(saladRoom(o))}`); assert.match(i.msg, /"bar"/); assert.doesNotMatch(i.msg, /undefined|NaN/); return i; };
     assert.deepEqual(codes(saladRoom()), [], 'servers do not matter');
     const wall = [build.wall('w', 8.9, 4.9, 1.1, 0.5)];
-    assert.match(msg({ walls: wall, q: [[8.2, 6.2], [8.2, 14]] }, 'walk-start-blocked').msg, /left end.*They start \d\.\d m further along/);
+    assert.match(msg({ walls: wall, q: [[8.2, 6.2], [8.2, 14]] }, 'walk-start-blocked').msg, /left end.*They start \d+ feet \(\d(\.\d)? m\) further along/);
     msg({ walls: [build.wall('w', 13, 4.9, 2, 0.6)] }, 'walk-end-blocked');
     msg({ walls: [build.wall('w', 15.1, 3, 0.2, 3), build.wall('v', 10.5, 5.75, 4.8, 0.2)] }, 'walk-dead-end');
     msg({ q: [[14.5, 5.6], [20, 5.6]], station: { startEnd: 'left' } }, 'walk-line-far');

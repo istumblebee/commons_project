@@ -57,6 +57,14 @@ layout = {
 - Between floors, students compare whole routes. Each one sees every connector's route as 0.8 to
   1.25 times its real length (fixed for the visit), divided by `appeal`, so near-ties split. Nobody
   goes more than about 40% out of their way, and nobody changes stairs half way there without need.
+- `settings.arrivalRates` is a head count, not an average: each bin brings `rate * minutes` students
+  (groups can shift a few to the next bin, never the day's total). The seed decides the moments and
+  the groups, so days still differ.
+- People avoid changing floors for food, more so once a full line has turned them away, and after that
+  they stay put. A group eats on the floor its first member chose, unless a diet, a closed station or
+  full lines leave no choice there. Dishes go back on the same floor, before any restroom visit; while
+  that line is full people stay seated for up to 8 minutes.
+- `Line.next(s, gap)` is where the next person stands: at least 0.5 m away for real, however the line bends.
 - The first person in line stands at `queue[0]`. When a serving spot frees up they
   step to the counter. Serving spots are spread along the counter edge nearest
   `queue[0]` (a lone server stands
@@ -107,6 +115,8 @@ Customers step up at the start end, shuffle along the counter edge that faces th
 a few places, never overtake, and leave at the far end. `serviceMean`/`serviceSd` are the
 seconds one person takes end to end with nobody in the way. `servers` is ignored; as many
 people fit as the counter is long. `queue[0]` belongs about 0.7-1.2 m before the start end.
+`station.other` holds `{servers, serviceMean, serviceSd}` for the serving style not in use, so
+switching back in the editor restores the earlier numbers. The engine ignores it.
 
 **Restrooms.** `floor.restrooms: [{id, name, kind:'men'|'women'|'all', x, y, w, h, rot, side,
 doorAt, stalls, meanSec}]`. The rectangle is solid. The door is on the edge named by `side`
