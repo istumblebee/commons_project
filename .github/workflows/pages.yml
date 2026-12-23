@@ -2,7 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [ claude/dining-hall-flow-sim-ggLy0, claude/dining-hall-flow-sim-9la61m ]
+    branches: [ claude/dining-hall-flow-sim-ggLy0 ]  # the default branch; GitHub refuses deploys from others
   workflow_dispatch:
 
 permissions:

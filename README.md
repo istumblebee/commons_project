@@ -1,83 +1,59 @@
-# Dining Hall Flow Simulator
+# Dining hall flow simulator
 
-An agent-based "RollerCoaster Tycoon for a dining hall" — students are dots that
-enter, pick a food station based on who they are, wait in real queues, eat at
-real seats, return their dishes, maybe grab dessert, and leave. Watch where the
-lines and crowds build up to find your bottlenecks.
+Watch simulated students move through your dining hall, see where the lines build
+up, and test changes before you make them for real.
 
-**Run it:** open `web/index.html` in a browser (or serve the repo:
-`python3 -m http.server` then visit `http://localhost:8000/web/`).
-No build step, no dependencies.
+**Run it:** open `web/index.html` in a browser, or visit the GitHub Pages site.
+There is nothing to install.
 
-## What each student (dot) does
+## Using it
 
-1. **Enters** the venue (arrival rate follows a time-of-day curve you control).
-2. **Chooses a station** — filtered by their dietary profile (vegan / vegetarian /
-   halal / gluten-free / omnivore vs. each station's menu). *Decisive* students
-   beeline for a preferred station; *browsers* wander past a few stations first.
-3. **Waits in line** along the queue path you drew — lines advance slot by slot,
-   wrap around corners, and overflow past the drawn path if they get long.
-   Students with low patience bail and re-choose (tracked as "bailed").
-4. **Gets served** (per-station service time and number of servers), maybe grabs
-   a drink, then **finds a free seat** and eats for 10–20 minutes.
-5. **Returns dishes** to the dish return (its own queue), then either goes back
-   for dessert / seconds or **exits**.
+1. Press **Play**, or **Skip to rush**. Signs over each station show the wait and the
+   number of people in line.
+2. **Findings** runs whole days in the background and tells you what is holding things
+   up. **Find the best fix** tries changes (one more server, faster service, a flatter
+   rush) on the same simulated students and shows the minutes saved per student.
+3. **Click a student** to see what they are doing and thinking, or follow them around.
+   **Click a station** to add a server or close it while the hall is running.
+4. **Setup** holds the arrival chart, diets and behaviour. **Menus** holds what each
+   station serves. Both can be imported from a spreadsheet saved as CSV.
+5. **Edit layout** changes the hall itself.
 
-Dots never phase through walls, counters, or tables: movement uses A*
-pathfinding on a walkability grid built from your layout, plus local
-separation so students don't overlap each other.
+Work is remembered in your browser. **File > Save file** makes a copy you can share.
 
-## Layout editor
+## Your own hall
 
-Switch to **Edit Layout** to define your own hall on top of the floorplan image:
+- **Stations**: draw the counter, then set servers, seconds per person and the menu.
+- **Lines**: select a station and use *Redraw line*. Click from the front of the line
+  backwards, round as many corners as you like. If the line gets longer than you drew,
+  it finds sensible floor to continue on.
+- **More floors**: *Add floor* makes a second (or third) floor. Join floors with stairs or
+  an elevator, or use the stairs already drawn on the plan. Students choose seats and
+  stations on every floor by how far the walk is and how busy the stairs are.
+- **Scale**: use *Measure* on something of known length so walking times come out right.
 
-- **Station** — drag a rectangle over a counter. Then set its name, color,
-  number of servers, service time, and menu in the properties panel.
-- **Queue path** — every station has a draggable polyline that dictates exactly
-  where and *in which direction* its line forms (the red dot is the serving
-  end). Add points to route lines around corners, exactly like real life.
-- **Table** — drag a rectangle; seats generate automatically around the edges.
-- **Wall (rect / line)** — anything students must walk around, including the
-  slanted building boundary.
-- **Entrance / Exit / Dish return** — place as many as you need (dish return is
-  a station with the "Dish return" checkbox).
-- **Replace floorplan image** — drop in any image; the world resizes to it.
-  Set **pixels per meter** so walking speed, queue spacing, and seat spacing
-  are physically sensible.
+## Real data
 
-Layouts autosave to the browser and can be exported / imported as JSON.
+| What | File |
+|---|---|
+| Arrivals | time and count per row (`11:15, 42`), or one row per card swipe |
+| Menus | station, item, diet tags, popularity (download the current menus for a template) |
 
-## Using real data
+## What the numbers do and do not mean
 
-- **Arrivals**: drag the bar chart (students/min per 15-minute bin), or import a
-  CSV of real swipe counts — one `HH:MM, count` line per interval, e.g.
-  `11:15, 42`. The interval length is auto-detected.
-- **Menus**: each station's menu is a text list with dietary tags:
-  `Tofu Stir Fry | vegan, gf, halal, pop=2`. Tags drive who can eat there;
-  `pop` weights how appealing the item is.
-- **Diet mix, decisive/dessert/seconds rates, eat times, patience** are all
-  inputs in the Simulate panel.
+The walking, lines and seating follow simple rules about how people behave. The hall was
+traced from the plan image at an estimated scale. Service times, menus, diets and arrivals
+start as **guesses**. Until you replace them with real figures, use the results to compare
+one option with another, not to predict actual waits. Timing 20 or so people at each
+counter with a phone makes the biggest difference.
 
-## Finding bottlenecks
+The *two-floor sample* has a made-up upstairs. It shows how floors work and is not a plan
+of the building.
 
-- **Live stats**: per-station queue length, peak queue, average wait, served
-  count, and how many people gave up on the line.
-- **Crowding over time** chart: people inside, seated, and per-station queues.
-- **Bottleneck heatmap** overlay: red = where students spend their time. Choke
-  points and slow stations literally glow.
-- Seat utilization and "seat-search fails" show when seating (not serving)
-  is your constraint.
+## For developers
 
-## Repo layout
+Plain JavaScript and a canvas: no build step, no dependencies.
+`docs/ARCHITECTURE.md` describes the data format and how the files fit together.
+Run the tests with `node --test tests/` (Node 22).
 
-```
-web/            the app (vanilla JS, canvas)
-  js/layout.js  layout data model + the default traced floorplan
-  js/nav.js     walkability grid + A* pathfinding
-  js/sim.js     agents: state machine, queues, steering
-  js/editor.js  layout editing tools
-  js/render.js  canvas rendering
-  js/app.js     UI wiring, charts, arrivals editor, CSV import
-assets/         floorplan image
-src/            (older Java terminal prototype)
-```
+`src/` and the shell scripts are an older Java prototype and are not used by the web app.

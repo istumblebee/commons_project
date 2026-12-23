@@ -1,26 +1,15 @@
 # Web app
 
-Open `index.html` in any modern browser. If your browser blocks the floorplan
-image when opening the file directly, serve the repo instead:
+Open `index.html` in a browser. It works straight from disk or from any web server.
 
-```bash
-python3 -m http.server           # from the repo root
-# then visit http://localhost:8000/web/
-```
-
-Everything is vanilla JS drawn on a single canvas — no build step. Script load
-order matters and is defined in `index.html`:
-
-| file | role |
+| File | Role |
 |---|---|
-| `js/util.js` | math / geometry / random helpers |
-| `js/layout.js` | layout schema, default traced layout, persistence (localStorage + JSON import/export) |
-| `js/nav.js` | walkability grid rasterized from the layout, A* with string-pulling |
-| `js/sim.js` | the agent engine: arrivals, student state machine, queues, seats, stats, heatmap |
-| `js/render.js` | world rendering + overlays |
-| `js/editor.js` | edit-mode tools, hit-testing, properties panel |
-| `js/app.js` | bootstrap, main loop, UI wiring, charts, arrivals editor, CSV import |
+| `js/engine.js` | the simulation: floors, walking, lines, seats, stairs, statistics. No page code, so it also runs in Node and in background workers |
+| `js/default-layout.js` | the traced hall and the two-floor sample |
+| `js/layout.js` | the current layout and settings: saving, undo, importing older files |
+| `js/lab.js` | whole-day runs in the background, comparing fixes, plain-language findings |
+| `js/render.js` | drawing |
+| `js/editor.js` | layout editing |
+| `js/app.js` | playback, panels, charts, imports |
 
-World coordinates are floorplan-image pixels. `world.pxPerMeter` converts to
-real units — walk speed, queue spacing, seat spacing, agent radius, and the nav
-grid cell size all derive from it.
+See `../docs/ARCHITECTURE.md` for details.
