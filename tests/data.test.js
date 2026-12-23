@@ -320,7 +320,7 @@ test('lab: findFixes ranks real gains first and never offers a server who does n
     const l = smallRoom(), hot = l.floors[0].stations[0]; hot.servers = 1; hot.serviceMean = 40;
     const { base, fixes } = await Lab.findFixes(l, SET({ arrivalRates: [3, 3] }));
     assert.ok(base.entered > 50 && base.runs === 3); assert.match(fixes[0].id, /^(srv|fast):hot$/); assert.equal(fixes[0].sure, 'clear');
-    for (let i = 1; i < fixes.length; i++) assert.ok(fixes[i - 1].saved >= fixes[i].saved);
+    const shown = f => f.sure === 'none' ? 0 : Math.round(f.saved * 10); for (let i = 1; i < fixes.length; i++) assert.ok(shown(fixes[i - 1]) >= shown(fixes[i]));
     for (const f of fixes) { if (f.sure === 'clear') assert.ok(f.saved > 0.15 && f.days.every(d => d > 0)); assert.ok(f.title && f.note); }
     hot.servers = 20; hot.w = 60; // room for about two
     assert.ok(!(await Lab.findFixes(l, SET({ arrivalRates: [3, 3] }))).fixes.some(f => f.id === 'srv:hot'));
@@ -399,4 +399,63 @@ test('lab: the floor is named when another floor has something similar, and only
     const l = DefaultLayouts.commons(), r = copy(DiningEngine.run(l, SET({ durationMin: 5, arrivalRates: [2] }), { seed: 3 }).report()), q = r.stations.find(s => s.name === 'Salad Bar');
     Object.assign(r, { entered: 200, fed: 200 }); Object.assign(q, { served: 90, wait: 400, waitP90: 470, maxLine: 9, bins: [{ util: 0.95, line: 9, served: 60 }] });
     assert.match(Lab.findings(r, SET()).find(f => f.stationId === q.id && f.tone === 'warn').title, /^Salad Bar on the second floor can't keep up$/);
+});
+
+test('lab: every station that cannot keep up gets a fix, and equal gains follow the order of the problems', async () => {
+    const l = smallRoom(), f = l.floors[0], hot = f.stations[0];
+    for (let i = 0; i < 7; i++) f.stations.push({ ...copy(hot), id: 'x' + i, name: 'Stand ' + i, w: i === 6 ? 30 : 250, servers: 1 });     // the last one has room for one server only
+    f.stations.push({ ...copy(hot), id: 'salad', name: 'Salad', style: 'walkalong', serviceMean: 90 });
+    const base = Lab.mean([day(l, SET())]), slow = [{ util: 0.9, line: 5, served: 20 }, { util: 0.9, line: 5, served: 20 }];
+    base.stations.forEach((s, i) => Object.assign(s, { open: true, style: s.id === 'salad' ? 'walkalong' : 'counter', servers: s.id === 'hot' || s.id === 'dish' ? 2 : 1, served: 40 + i, wait: 100 + i * 10, waitP90: 300, bins: slow }));
+    Object.assign(base.stations.find(s => s.id === 'hot'), { served: 900, wait: 80 });      // a longer total wait, but it keeps up
+    base.stations.find(s => s.id === 'x3').waitP90 = 600;     // the only red one
+    const late = Lab.findings(base, SET()).filter(q => /can't keep up/.test(q.title)).map(q => q.stationId), ideas = Lab.ideas(l, base);
+    assert.equal(late.length, 9); assert.equal(late[0], 'x3'); assert.ok(!late.includes('hot'));
+    for (const id of late) assert.ok(ideas.some(i => i.must && i.stationId === id), id);
+    assert.ok(ideas.some(i => i.id === 'fast:x6') && !ideas.some(i => i.id === 'srv:x6'));     // no room for one more: speed it up
+    const rank = Lab.worstFirst(base); assert.deepEqual(late.map(id => rank.get(id)), late.map((_, i) => i));
+    // a slow computer drops only what is optional
+    const kept = Lab._fitTime(ideas, 3, { ms: 60000, wide: 1 }); assert.deepEqual(kept, ideas.filter(i => i.must)); assert.equal(Lab._fitTime(ideas, 3, { ms: 10, wide: 3 }).length, ideas.length);
+});
+
+test('lab: equal gains are listed with the bigger problem first, and unchanged days are not run twice', async () => {
+    const l = smallRoom(), f = l.floors[0]; f.stations[0].name = 'Big'; f.stations.push({ ...copy(f.stations[0]), id: 'cold', name: 'Small', x: 650 });
+    const real = Lab.run, settings = SET(), asked = []; let r0 = null;
+    const save = by => { const r = copy(r0); r.avgWaitTotal = Math.max(0, r.avgWaitTotal - by * 60); return r; };
+    try {
+        r0 = copy(day(l, settings)); r0.avgWaitTotal = 600; r0.hungry = r0.forced = r0.toGo = r0.seatWaitT = 0; r0.fed = r0.entered;
+        r0.stations.forEach(s => Object.assign(s, { wait: { hot: 200, cold: 120 }[s.id] || 0, waitP90: 300, served: 50, bins: [{ util: 0.9, line: 5, served: 50 }] }));
+        Lab.run = async jobs => { asked.push(jobs.length); return jobs.map(j => { const a = j.layout.floors[0].stations; const r = a[0].servers > 2 ? save(1.01) : a.find(s => s.id === 'cold').servers > 2 ? save(1.04) : copy(r0); r.stations.forEach((s, i) => { s.servers = a[i].servers; }); return r; }); };
+        Lab._last = null; Lab._pace = { ms: 1, wide: 1 }; await Lab.day(l, settings, 3);
+        const { fixes } = await Lab.findFixes(l, settings, null, 3);
+        assert.deepEqual(fixes.slice(0, 2).map(x => x.id), ['srv:hot', 'srv:cold']); assert.ok(fixes[0].saved < fixes[1].saved);
+        assert.deepEqual(asked, [3, fixes.length * 3]);     // the plain days came from Lab.day
+        l.floors[0].stations[0].serviceMean++; await Lab.day(l, settings, 3); assert.equal(asked.length, 3);
+    } finally { Lab.run = real; Lab._last = null; }
+});
+
+test('switching how people are served keeps the pace, and switching back restores the numbers', () => {
+    const l = Layout.preset('commons'), all = l.floors.flatMap(f => f.stations.map(s => [f, s])), nums = s => [s.servers, s.serviceMean, s.serviceSd];
+    const [f, bar] = all.find(([, s]) => s.name === 'Salad Bar'), was = nums(bar), hour = Layout.perHour(f, bar);
+    assert.ok(hour > 120 && hour < 220); const r = Layout.setStyle(f, bar, 'counter');
+    assert.equal(bar.style, 'counter'); assert.ok(bar.servers >= 2 && bar.serviceMean >= 20 && bar.serviceMean <= 90); assert.ok(Math.abs(r.after - hour) < hour * 0.1, r.after + ' / ' + hour); assert.equal(r.back, false);
+    assert.equal(Layout.setStyle(f, bar, 'counter'), null);
+    const kept = Layout.normalize(copy(l)).floors.flatMap(x => x.stations).find(s => s.id === bar.id); assert.deepEqual(kept.other, { servers: was[0], serviceMean: was[1], serviceSd: was[2] });     // survives a save
+    bar.servers = 3; assert.equal(Layout.setStyle(f, bar, 'walkalong').back, true); assert.deepEqual(nums(bar), was);
+    Layout.setStyle(f, bar, 'counter'); assert.equal(bar.servers, 3);     // and what was typed there is remembered too
+    for (const [g, s] of all) if (s.style === 'counter' && s.kind !== 'dish') {
+        const old = nums(s), len = Layout.walkOf(g, s).len; Layout.setStyle(g, s, 'walkalong');
+        assert.ok(s.serviceMean >= 30 && s.serviceMean <= 1.6 * (45 + 7 * len) + 1 && Number.isInteger(s.serviceMean), s.name + ' ' + s.serviceMean); Layout.setStyle(g, s, 'counter'); assert.deepEqual(nums(s), old);
+    }
+    assert.equal(Layout.normalize(copy(Layout.preset('commons'))).floors[0].stations[0].other, undefined);
+    assert.deepEqual(Layout.normalize({ floors: [{ stations: [{ other: { servers: 1e9, serviceMean: 'x' } }, { other: 5 }] }] }).floors[0].stations.map(s => s.other), [{ servers: 20, serviceMean: 45, serviceSd: 12 }, undefined]);
+});
+
+test('lengths: feet and inches first, and either kind can be typed', () => {
+    const near = (t, m, unit) => assert.ok(Math.abs(Layout.parseLen(t, unit) - m) < 0.0006, t + ' -> ' + Layout.parseLen(t, unit));
+    for (const [t, m] of [['10', 3.048], ['10 ft', 3.048], ["5'6", 1.6764], ['5\u2032 6\u2033', 1.6764], ['5 ft 6 in', 1.6764], ['5 feet 6 inches', 1.6764], ['66 in', 1.6764], ['1.7 m', 1.7], ['1,7 m', 1.7], ['1.7m', 1.7], ['170 cm', 1.7], ['2 meters', 2], ['5.5', 1.6764]]) near(t, m);
+    near('6', 0.1524, 'in'); near('3', 3, 'm'); near("1'", 0.3048, 'in');
+    for (const t of ['', 'abc', '5 x', '-3', "'", '3 4']) assert.equal(Layout.parseLen(t), undefined, t);
+    assert.equal(Layout.feet(1.6764), '5\u2032 6\u2033'); assert.equal(Layout.feet(3.048), '10\u2032'); assert.equal(Layout.feet(0.3047), '1\u2032');
+    for (let inch = 1; inch < 900; inch += 7) near(Layout.feet(inch * 0.0254), inch * 0.0254);
 });

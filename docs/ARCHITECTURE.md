@@ -7,11 +7,12 @@ module imports).
 | file | role | runs in |
 |---|---|---|
 | `web/js/engine.js` | Pure simulation: geometry, navigation, floors, agents, stats. No DOM. | browser, Web Worker, Node |
-| `web/js/default-layout.js` | `DefaultLayouts`: the traced hall, and a two-floor sample | browser, Node |
+| `web/js/default-layout.js` | `DefaultLayouts`: `commons()` (both floors) and `secondFloorOnly()` (the traced plan) | browser, Node |
 | `web/js/layout.js` | `Layout`: the current layout + settings, migration, undo, persistence | browser, Node |
 | `web/js/lab.js` | Batch runs, what-if comparisons, plain-language findings | browser |
 | `web/js/render.js` | Canvas drawing | browser |
 | `web/js/editor.js` | Edit mode | browser |
+| `web/js/data.js` | `HallData`: reads attendance and menu files. `DataUI`: the "Your data" window | pure part: browser, Node; window: browser |
 | `web/js/app.js` | Bootstrap, main loop, panels | browser |
 
 ## Layout schema (version 3)
@@ -69,7 +70,7 @@ Inside the engine everything is **metres and seconds**. To draw an agent:
 ## Page modules
 
 All are plain globals loaded with classic script tags in this order:
-`engine, default-layout, layout, lab, render, editor, app`.
+`engine, default-layout, layout, lab, render, editor, data, app`.
 
 **Layout** (see the file): mutate `Layout.data` / `Layout.settings` freely, then call
 `Layout.changed('layout'|'settings')` once per finished edit. That records undo, saves and
@@ -125,3 +126,26 @@ every floor at the same metre scale, side by side or stacked, whichever fits the
 `Render.toWorld(sx, sy)` returns `{x, y, floor}` in that floor's layout px.
 `Render.toScreen(x, y, floor)` takes an optional floor index. Editing works on one floor at a
 time: entering the editor focuses `Render.floor`.
+
+## Imported data (`web/js/data.js`)
+
+**HallData** has no DOM and is tested in Node (`tests/import.test.js`). The steps:
+
+1. `open(name, bytes)` or `paste(text)` gives tables of text cells (CSV, TSV, XLSX).
+2. `prepare(table)` finds the headings, decides attendance or menu, and empties every column about a
+   person. Nothing after this step ever sees a name or a card number.
+3. `read(table, pick)` (or the generator `analyse`, run with `gently` so the page stays responsive)
+   gives counts per 5 minutes per door per day, or menu items. `pick` holds the answers from the
+   dropdowns. The result lists what was used, `unused` columns and skipped rows, so the page can say so.
+4. `Library` keeps days, menus and the person's answers in `localStorage` under `diningSim.data`.
+5. `view`, `arrivals`, `entranceWeights`, `menusFor` and `resting` turn a day and meal into a plan;
+   `apply(layout, settings, plan)` writes it. The caller then calls `Layout.changed('layout')` once,
+   which makes it one undo step.
+
+Rules to keep: days run 4 AM to 4 AM. A diet is only what the file says; a guessed type is marked,
+and gluten-free and halal are never guessed. Allergens and ingredients can rule a diet out, never in.
+`askStation` fills in a station only when the names agree, and otherwise returns the ones to offer.
+A station with no menu in the file keeps its own unless the person chooses to close it.
+
+**DataUI** is the window. It redraws whole screens from its state, and puts text from files on the
+page only through `h()`, which never reads it as HTML.

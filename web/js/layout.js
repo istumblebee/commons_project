@@ -186,6 +186,7 @@ const Layout = {
                     ...rect(s), servers: Math.round(N(s.servers, 1, 1, 20)),
                     style: s.style === 'walkalong' ? 'walkalong' : 'counter', startEnd: ['left', 'right'].includes(s.startEnd) ? s.startEnd : 'auto',
                     serviceMean: N(s.serviceMean, 45, 1, 3600), serviceSd: N(s.serviceSd, 12, 0, 3600), closed: yes(s.closed),
+                    ...(s.other && typeof s.other === 'object' ? { other: { servers: Math.round(N(s.other.servers, 1, 1, 20)), serviceMean: N(s.other.serviceMean, 45, 1, 3600), serviceSd: N(s.other.serviceSd, 12, 0, 3600) } } : {}),     // the numbers from before the style was switched
                     queue: list(s.queue).map(pt),
                     menu: list(s.menu).map(m => ({ name: text(m.name, 'Item'), veg: ['vegan', 'vegetarian', 'meat'].includes(m.veg) ? m.veg : 'meat', gf: yes(m.gf), halal: yes(m.halal), pop: N(m.pop, 1, 0.1, 10) }))
                 })),
@@ -276,6 +277,49 @@ const Layout = {
     walkLine(f, s, side, end, how) {
         const m = f.pxPerMeter, b = DiningEngine.boxOf(s, 1), n = this.SIDES[side], w = this.walkOf(f, { ...s, queue: [DiningEngine.boxPoint(b, n[0] * (b.hw + m), n[1] * (b.hh + m))] }, end);
         return [w.front, how ? w.P(w.half + 5.5 * m, m) : w.P(w.half - Math.min(w.half, 0.25 * m), 6 * m)].map(p => ({ x: Math.min(f.width, Math.max(0, p.x)), y: Math.min(f.height, Math.max(0, p.y)) }));
+    },
+
+    // People per hour when there is always a line. L: metres walked along the counter.
+    perHour(f, s, L) {
+        if (s.style !== 'walkalong') return s.servers * 3600 / Math.max(1, s.serviceMean);
+        const w = this.walkOf(f, s), q = s.queue[0], p = w.P(w.half - Math.min(w.half, 0.25 * f.pxPerMeter), 0.42 * f.pxPerMeter);
+        if (L == null) L = Math.max(0, w.len - 0.5);
+        const gap = Math.min(3, Math.hypot(q.x - p.x, q.y - p.y) / f.pxPerMeter);
+        return 3600 / DiningEngine.Sim.prototype.paceOf.call(null, { track: { L, x: 0, y: 0 }, front: { x: gap, y: 0 }, src: s }).every;
+    },
+    serversFit(f, s) { const side = this.frontSide(s), len = (side === 'n' || side === 's' ? s.w : s.h) / f.pxPerMeter; return Math.min(20, Math.max(1, Math.floor((len + 0.5) / 0.55))); },
+    // Switch between being served at the counter and walking along it. The same seconds mean something
+    // else there (one person's turn, or the whole walk), so they are converted to serve about as many
+    // people per hour, as far as that gives a believable time. The old numbers are kept in `other` and
+    // come back when the style is switched back. `hour`: people per hour now, if the caller knows better.
+    setStyle(f, s, style, hour) {
+        if (s.style === style) return null;
+        const before = hour || this.perHour(f, s), was = { servers: s.servers, serviceMean: s.serviceMean, serviceSd: s.serviceSd }, back = s.other, spread = Math.min(1, s.serviceSd / s.serviceMean);
+        s.style = style; s.other = was;
+        const time = v => { s.serviceMean = Math.max(1, Math.round(v)); s.serviceSd = Math.round(s.serviceMean * spread); };
+        if (back) Object.assign(s, back);
+        else if (style === 'counter') { // about 45 seconds each, with as many servers as that takes
+            s.servers = Math.min(this.serversFit(f, s), Math.max(1, Math.round(before * 45 / 3600)));
+            time(Math.min(90, Math.max(20, s.servers * 3600 / before)));
+        } else { // the longer the counter the longer the walk: 5 m takes about 80 seconds, 10 m about 115
+            const usual = 45 + 7 * this.walkOf(f, s).len; let lo = usual * 0.7, hi = usual * 1.6;
+            for (let i = 0; i < 20; i++) { time((lo + hi) / 2); if (this.perHour(f, s) > before) lo = (lo + hi) / 2; else hi = (lo + hi) / 2; }
+        }
+        return { back: !!back, before, after: this.perHour(f, s) };
+    },
+
+    // ---------- lengths: feet and inches first ----------
+    FT: 3.28084,
+    feet(m) { const inch = Math.round(m * this.FT * 12); return Math.floor(inch / 12) + '\u2032' + (inch % 12 ? ' ' + inch % 12 + '\u2033' : ''); },
+    // "12", "12 ft", "5'6", "5 ft 6 in", "3.5 m", "350 cm" -> metres. `unit`: what a bare number means. undefined when it makes no sense.
+    parseLen(text, unit) {
+        const s = String(text).trim().toLowerCase().replace(',', '.').replace(/[\u2032\u2019\u2018]/g, "'").replace(/[\u2033\u201d\u201c]|''/g, '"');
+        let m = /^(\d*\.?\d+)\s*(?:'|ft\.?|feet|foot)\s*(?:(\d*\.?\d+)\s*(?:"|in\.?|inch|inches)?)?$/.exec(s);
+        if (m) return (+m[1] + (+m[2] || 0) / 12) / this.FT;
+        m = /^(\d*\.?\d+)\s*(m|meters?|metres?|cm|centimeters?|centimetres?|mm|"|in|inch|inches)?\.?$/.exec(s);
+        if (!m) return undefined;
+        const w = m[2] || unit || 'ft', k = w === 'ft' ? 1 / this.FT : w === '"' || w[0] === 'i' ? 0.0254 : w === 'mm' ? 0.001 : w[0] === 'c' ? 0.01 : 1;
+        return +m[1] * k;
     },
 
     // ---------- factories (pixels) ----------

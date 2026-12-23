@@ -359,11 +359,11 @@ function DiningEngineFactory() {
 
     // ---- shared search buffers ----
     const Search = {
-        g: new Float32Array(0), h: new Float32Array(0), len: new Float32Array(0), came: new Int32Array(0), mark: new Int32Array(0), gen: 0,
+        g: new Float32Array(0), h: new Float32Array(0), len: new Float32Array(0), came: new Int32Array(0), mark: new Int32Array(0), shut: new Int32Array(0), gen: 0,
         buckets: Array.from({ length: 8 }, () => new Int32Array(4096)), filled: new Int32Array(8),
         hf: new Float32Array(1024), hi: new Int32Array(1024), hn: 0,
         ensure(n) {
-            if (this.g.length < n) { this.g = new Float32Array(n); this.h = new Float32Array(n); this.len = new Float32Array(n); this.came = new Int32Array(n); this.mark = new Int32Array(n); this.gen = 0; }
+            if (this.g.length < n) { this.g = new Float32Array(n); this.h = new Float32Array(n); this.len = new Float32Array(n); this.came = new Int32Array(n); this.mark = new Int32Array(n); this.shut = new Int32Array(n); this.gen = 0; }
         },
         push(f, i) {
             if (this.hn === this.hf.length) {
@@ -436,7 +436,7 @@ function DiningEngineFactory() {
         for (let k = 0; k < 8; k++) { const d = 2 * (STEP_R[k] * cols + STEP_C[k]), a = s + d, b = t + d; area0 += cost[a] + crowd[a] || 4; area1 += cost[b] + crowd[b] || 4; }
         const back = area1 > area0 + 5; if (back) { const q = s; s = t; t = q; }
         Search.ensure(grid.n);
-        const gen = ++Search.gen, G = Search.g, H = Search.h, came = Search.came, mark = Search.mark;
+        const gen = ++Search.gen, G = Search.g, H = Search.h, came = Search.came, mark = Search.mark, shut = Search.shut;
         const tc = t % cols, tr = (t / cols) | 0;
         // Known distance fields double as landmarks: |F(i) - F(goal)| never
         // overestimates, and is much sharper than a straight-line guess.
@@ -458,15 +458,16 @@ function DiningEngineFactory() {
         Search.hn = 0; G[s] = 0; H[s] = h(s); came[s] = -1; mark[s] = gen; Search.push(H[s], s);
         let found = false;
         while (Search.hn) {
-            const key = Search.hf[0], i = Search.pop();
+            const i = Search.pop();
             if (i === t) { found = true; break; }
+            if (shut[i] === gen) continue; // been here; going over it again for a few centimetres is not worth it
+            shut[i] = gen;
             const gi = G[i];
-            if (key > gi + H[i] + 1e-3) continue;
             for (let k = 0; k < 8; k++) {
                 const dc = STEP_C[k], dr = STEP_R[k] * cols, j = i + dr + dc;
                 if (!cost[j] || (k > 3 && (!cost[i + dc] || !cost[i + dr]))) continue;
                 const ng = gi + (k > 3 ? CELL * 1.4142 : CELL) * (cost[j] + crowd[j]);
-                if (mark[j] !== gen) { mark[j] = gen; H[j] = h(j); } else if (ng >= G[j] - 1e-4) continue;
+                if (mark[j] !== gen) { mark[j] = gen; H[j] = h(j); } else if (shut[j] === gen || ng >= G[j] - 1e-4) continue;
                 G[j] = ng; came[j] = i; Search.push(ng + H[j], j);
             }
         }
@@ -1095,13 +1096,23 @@ function DiningEngineFactory() {
                 lines.push({ line, comp: p.comp, short: 12 });
             });
             for (const r of wcs) { const h = beside(r.door, r.n, r.t, { x: r.front.x, y: r.front.y, comp: r.comp }); r.line.add(h.x, h.y); lines.push({ line: r.line, comp: r.comp, short: 12 }); }
-            const drawn = lines.map(o => { // stay off the lines other stations have drawn
-                const A = new Float32Array(g.n); for (let i = 0; i < o.line.xs.length; i += 3) { paint(A, o.line.xs[i], o.line.ys[i], 0.95, 4); paint(A, o.line.xs[i], o.line.ys[i], 0.62, 40); } return A;
-            });
+            // stay off the lines other stations have drawn. Per cell: the strongest claim, whose it is,
+            // and the strongest claim of anybody else.
+            const top = new Float32Array(g.n), owner = new Int16Array(g.n).fill(-1), rest = new Float32Array(g.n);
+            const claim = (k, x, y, R, w) => {
+                const c0 = Math.max(0, Math.floor((x - R) / CELL)), c1 = Math.min(cols - 1, Math.floor((x + R) / CELL)), r1 = Math.min(rows - 1, Math.floor((y + R) / CELL));
+                for (let r = Math.max(0, Math.floor((y - R) / CELL)); r <= r1; r++) for (let c = c0; c <= c1; c++) {
+                    const dx = (c + 0.5) * CELL - x, dy = (r + 0.5) * CELL - y; if (dx * dx + dy * dy >= R * R) continue;
+                    const i = r * cols + c;
+                    if (owner[i] === k) { if (w > top[i]) top[i] = w; } else if (w > top[i]) { rest[i] = top[i]; top[i] = w; owner[i] = k; } else if (w > rest[i]) rest[i] = w;
+                }
+            };
+            const claimLine = (k, l, from) => { for (let i = from; i < l.xs.length; i += 3) { claim(k, l.xs[i], l.ys[i], 0.95, 4); claim(k, l.xs[i], l.ys[i], 0.62, 40); } };
+            lines.forEach((o, k) => claimLine(k, o.line, 0));
             lines.forEach((o, k) => {
                 const n0 = o.line.xs.length;
-                growLine(o.line, g, i => { let v = near[i]; for (let q = 0; q < drawn.length; q++) if (q !== k && drawn[q][i] > v) v = drawn[q][i]; return v; }, o.comp, o.short);
-                for (let i = n0; i < o.line.xs.length; i += 3) { paint(drawn[k], o.line.xs[i], o.line.ys[i], 0.95, 4); paint(drawn[k], o.line.xs[i], o.line.ys[i], 0.62, 40); }
+                growLine(o.line, g, i => Math.max(near[i], owner[i] === k ? rest[i] : top[i]), o.comp, o.short);
+                claimLine(k, o.line, n0);
             });
             // which line (and how far along it) each cell belongs to
             f.lines = lines.map(o => o.line); f.lineAt = new Int32Array(g.n).fill(-1);
@@ -1169,7 +1180,7 @@ function DiningEngineFactory() {
                         const seat = { id: this.seats.length, floor: f.index, x: p.x, y: p.y, fx: p.fx, fy: p.fy, table: tab, who: null, slide: null, tuck: 0, blocks: [] };
                         // a chair may be nudged a little so it is not inside a wall
                         const j = g.nearCell(p.x, p.y, 0.45), q = g.ok(p.x, p.y) ? p : j >= 0 ? { x: g.cx(j), y: g.cy(j) } : null;
-                        if (q && j >= 0 && this.reach[f.index].has(g.comp[j])) { seat.x = q.x; seat.y = q.y; }
+                        if (q && j >= 0 && this.reach[f.index].has(g.comp[j]) && (q === p || this.atTable(g, q.x, q.y, seat, t))) { seat.x = q.x; seat.y = q.y; }
                         else if (!this.slideIn(f, seat, t)) { lost.push(p); continue; }
                         if (tab.seats.some(s => hyp(s.x - seat.x, s.y - seat.y) < 0.4)) { lost.push(p); continue; }
                         tab.seats.push(seat); this.seats.push(seat);
@@ -1200,6 +1211,11 @@ function DiningEngineFactory() {
         // stays BODY away from every table, wall and counter, all the way. False if there is none.
         slideIn(f, seat, table) {
             const g = f.grid, H = 0.05, ok = this.reach[f.index], chairs = f.chairs;
+            if (!ok.size) return false;
+            if (!f.cut) { // whole rooms that are cut off are no place to squeeze through (index = component)
+                const size = new Int32Array(g.n + 1); for (let i = 0; i < g.n; i++) size[g.comp[i]]++;
+                f.cut = c => c > 0 && size[c] > 400 && !ok.has(c); f.hopeless = new Set();
+            }
             if (!f.fine) { f.fineCols = Math.ceil(g.w / H) + 1; f.fine = new Float32Array(f.fineCols * (Math.ceil(g.h / H) + 1)).fill(-2); }
             const cols = f.fineCols, rows = f.fine.length / cols, clr = i => { let v = f.fine[i]; if (v < -1) v = f.fine[i] = g.exact((i % cols) * H, ((i / cols) | 0) * H); return v; };
             if (g.exact(seat.x, seat.y) < BODY) { // drawn a little too close to something: tuck it in or shift it
@@ -1222,15 +1238,16 @@ function DiningEngineFactory() {
                 f.chairNear = (x, y) => m.get(key(Math.floor(x), Math.floor(y))) || [];
             }
             const G = new Map(), came = new Map(), s = Math.round(seat.y / H) * cols + Math.round(seat.x / H);
-            if (clr(s) < BODY - 0.03) return false;
+            if (clr(s) < BODY - 0.03 || f.hopeless.has(s)) return false;
             Search.hn = 0; G.set(s, 0); came.set(s, -1); Search.push(0, s);
             // it starts in the middle of a cell, so that there is no doubt about which floor it is on
             const open = (x0, y0, x1, y1) => { for (let k = 0; k <= 4; k++) if (g.exact(x0 + (x1 - x0) * k / 4, y0 + (y1 - y0) * k / 4) < BODY) return false; return true; };
-            let end = -1, foot = null;
+            let end = -1, foot = null, all = true;
             while (Search.hn) {
                 const k = Search.hf[0], i = Search.pop(), gi = G.get(i); if (k > gi + 1e-3) continue;
-                if (k > SLIDE_MAX * 2.2) break;
+                if (k > SLIDE_MAX * 2.2) { all = false; break; }
                 const c = i % cols, r = (i / cols) | 0, n = g.idx(c * H, r * H);
+                if (f.cut(g.comp[n])) continue;
                 if (g.cost[n] && ok.has(g.comp[n]) && g.ok(g.cx(n), g.cy(n)) && open(c * H, r * H, g.cx(n), g.cy(n))) { end = i; foot = { x: g.cx(n), y: g.cy(n), g: k + 1 }; break; }
                 for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
                     if ((!dr && !dc) || c + dc < 0 || r + dr < 0 || c + dc >= cols || r + dr >= rows) continue;
@@ -1239,7 +1256,7 @@ function DiningEngineFactory() {
                     if (o === undefined || v < o - 1e-5) { G.set(j, v); came.set(j, i); Search.push(v, j); }
                 }
             }
-            if (end < 0) return false;
+            if (end < 0) { if (all) for (const i of G.keys()) f.hopeless.add(i); return false; }
             const P = []; for (let i = end; i !== -1; i = came.get(i)) P.push({ x: (i % cols) * H, y: ((i / cols) | 0) * H, g: G.get(i) });
             P[P.length - 1] = { x: seat.x, y: seat.y, g: 0 }; if (hyp(foot.x - P[0].x, foot.y - P[0].y) > 0.01) P.unshift(foot);
             // straighten it wherever that is no worse, then lay it out in even steps
@@ -1522,6 +1539,20 @@ function DiningEngineFactory() {
                 if (g.clr(nx, ny) > 0.26 && g.sees(p.x, p.y, nx, ny, true) && g.sees(nx, ny, n.x, n.y, true)) { q.x = nx; q.y = ny; }
             }
         }
+        // Stuck: look for a way that does not lead through whoever is standing right here.
+        planRound(a) {
+            const g = this.world.floors[a.floor].grid, cells = [], was = [];
+            for (const o of this.near(a, 1.3, this._round || (this._round = []))) {
+                if (o.mode === 'walk' && o.vx * o.vx + o.vy * o.vy > 0.01) continue;
+                const c = Math.floor(o.x / CELL), r = Math.floor(o.y / CELL);
+                for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+                    const i = (r + dr) * g.cols + c + dc; if (i < 0 || i >= g.n) continue;
+                    cells.push(i); was.push(g.crowd[i]); g.crowd[i] = 30;
+                }
+            }
+            this.plan(a);
+            for (let k = cells.length - 1; k >= 0; k--) g.crowd[cells[k]] = was[k];
+        }
         // Everybody has their own idea of which stairs are the handy ones; it stays the same all visit.
         taste(a, c) {
             const L = a.likes || (a.likes = this.connectors.map((o, k) => 0.8 * Math.pow(1.25 / 0.8, makeRng(mixSeed(this.seed, a.id * 131 + k * 7919 + 11))()) / o.appeal));
@@ -1608,7 +1639,7 @@ function DiningEngineFactory() {
             a.walkT += dt;
             if (sp < 0.3 * v) a.slowT += dt; else a.slowT = Math.max(0, a.slowT - dt * 1.5);
             a.squeeze = a.slowT > 3.5 ? 0.35 : a.slowT > 1.2 ? 0.7 : 1; // turn sideways, say excuse me
-            if (a.slowT > 2.5 && a.repathT <= 0) { const k = a.slowT; this.plan(a); a.slowT = k; a.repathT = 2 + a.rng() * 1.5; }
+            if (a.slowT > 2.5 && a.repathT <= 0) { const k = a.slowT; this.planRound(a); a.slowT = k; a.repathT = 2 + a.rng() * 1.5 + Math.min(6, k * 0.3); }
         }
 
         // Pick a velocity close to what we want that will not walk into anyone.
@@ -2469,6 +2500,7 @@ function DiningEngineFactory() {
                     }
                     if (this.approach(a, s.line, dt)) { a.state = 'inLine'; this.note(a, `Joined the line at ${s.name} (${s.line.members.length - 1} ahead)`); }
                     else if (s.line.full() && a.slowT > 8) { a.slowT = 0; if (s.kind === 'food') { s.balked++; this.rethink(a, s); } }
+                    else if (a.slowT > 15 && s.kind !== 'dish') { a.slowT = 0; s.balked++; this.note(a, `Could not get through to the line at ${s.name}`); this.rethink(a, s); }
                     break;
                 }
                 case 'inLine': {

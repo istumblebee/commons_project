@@ -1,96 +1,14 @@
 // app.js - the page: main loop, map input, windows and the side panel.
-// Sections: Csv (pure parsing) / helpers / App core / map input / windows /
+// Sections: Csv (small number helpers) / helpers / App core / map input / windows /
 // panel: now, findings, setup, menus / start.
 'use strict';
 
 // =====================================================================
-// Csv: reading door counts and menus. No DOM, so it can be tested in Node.
+// Csv: small helpers for counts and names, shared with data.js. No DOM, so it can be tested in Node.
 // =====================================================================
 const Csv = {
-    // text -> rows of trimmed cells. Copes with quotes and , ; tab | separators.
-    rows(text) {
-        text = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-        const head = text.split('\n').filter(l => l.trim()).slice(0, 12);
-        const outside = l => l.replace(/"[^"]*"/g, '');
-        let sep = ',', best = 0;
-        for (const s of ['\t', ';', ',', '|']) { const n = head.filter(l => outside(l).includes(s)).length; if (n > best) { best = n; sep = s; } }
-        const out = []; let row = [], cell = '', q = false, line = 1;
-        const endCell = () => { row.push(cell.trim()); cell = ''; }, endRow = () => { endCell(); if (row.some(c => c !== '')) { row.line = line; out.push(row); } row = []; line++; }; // blank lines are dropped, so rows keep the number a spreadsheet shows
-        for (let i = 0; i < text.length; i++) {
-            const c = text[i];
-            if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
-            else if (c === '"' && !cell.trim()) { q = true; cell = ''; }
-            else if (c === sep) endCell(); else if (c === '\n') endRow(); else cell += c;
-        }
-        endRow();
-        return out;
-    },
-    // '11:15', '11:15 PM', '2025-03-04T11:15:00', '3/4/2025 11:15' -> {min, ampm, date}
-    time(s) {
-        s = String(s || '').trim();
-        let m = /(?:^|[^\d:])(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?\s*(?:([ap])\.?\s?m\b\.?)?/i.exec(s), h, mi = 0, sec = 0, ap;
-        if (m) { h = +m[1]; mi = +m[2]; sec = +(m[3] || 0); ap = m[4]; }
-        else if ((m = /^(\d{1,2})\s*([ap])\.?\s?m\.?$/i.exec(s))) { h = +m[1]; ap = m[2]; } else return null;
-        if (mi > 59 || sec > 59 || h > 24 || (ap && (h < 1 || h > 12))) return null;
-        if (ap) h = h % 12 + (/p/i.test(ap) ? 12 : 0);
-        const d = /(\d{4}-\d{1,2}-\d{1,2})|(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})|(\d{1,2}[ -][A-Za-z]{3,9}[ -]\d{2,4})|([A-Za-z]{3,9} \d{1,2},? \d{4})/.exec(s);
-        return { min: (h % 24) * 60 + mi + sec / 60, ampm: !!ap, date: d ? d[0] : null };
-    },
     number(s) { const t = String(s == null ? '' : s).trim().replace(/^[^\d.-]+(?=\d)/, ''); if (!/^-?[\d, ]*\.?\d+$/.test(t)) return null; const v = +t.replace(/[, ]/g, ''); return isFinite(v) ? v : null; },
 
-    // Work out what a table of door counts means. pick: {time, count, day} overrides.
-    // count = column number, or -1 for "each row is one student".
-    counts(rows, pick) {
-        pick = pick || {};
-        const fail = error => ({ error, rows: rows.length });
-        if (!rows.length) return fail('The file is empty.');
-        const W = rows.reduce((m, r) => Math.max(m, r.length), 0), cols = Array.from({ length: W }, (_, i) => i), filled = r => r.filter(c => c).length;
-        // exports often start with a report title or a print date: skip lines with one cell on top of a wider table
-        let top = 0; if (rows.filter(r => filled(r) > 1).length > rows.length / 2) while (top < rows.length - 1 && filled(rows[top]) < 2) top++;
-        const first1 = rows.findIndex((r, i) => i >= top && r.some(c => this.time(c))), wordy = r => r.some(c => c && this.number(c) === null) && !r.some(c => this.time(c));
-        const words = r => r.filter(c => c && this.number(c) === null).length; let hi = -1; // the header is the wordiest line above the first time
-        for (let i = top; i < first1; i++) if (wordy(rows[i]) && (hi < 0 || words(rows[i]) >= words(rows[hi]))) hi = i;
-        const head = hi >= 0 ? rows[hi] : null, body = rows.slice(hi >= 0 ? hi + 1 : top);
-        const name = i => head && head[i] ? head[i] : 'Column ' + (i + 1);
-        const share = (i, f) => body.reduce((n, r) => n + (f(r[i]) != null ? 1 : 0), 0) / Math.max(1, body.length);
-        const times = cols.filter(i => share(i, c => this.time(c)) >= 0.5);
-        if (!times.length) return fail('No column with times was found. Times should look like 11:15, 11:15 AM or 2025-03-04 11:15.');
-        const tc = pick.time != null && times.includes(pick.time) ? pick.time : times[0];
-        // money is never a head count: a swipe export with $0.00 on every row still means one student per row
-        const money = i => share(i, c => /^[-(]?\s*(?:[$\u20ac\u00a3]|USD)/i.test(c || '') || null) >= 0.5 || (head && /amount|price|cost|balance|tender|revenue|tax\b|fee\b|dollar/i.test(name(i)));
-        const nums = cols.filter(i => !times.includes(i) && !money(i) && share(i, c => this.number(c)) >= 0.5);
-        const COUNT = /count|swipe|entr|student|total|visit|transaction|guest|cover|quantity|qty|people|patron|meals/i;
-        const looksId = i => {
-            if (head && /\b(id|card|number|no|zip|year|day|month|week|terminal|register|reader|lane|receipt|check)\b/i.test(name(i)) && !/count|total|swipes|students/i.test(name(i))) return true;
-            const v = body.map(r => this.number(r[i])).filter(x => x != null); return (!v.some(x => x > 0) && !COUNT.test(name(i))) || (v.length > 3 && v.reduce((a, b) => a + b, 0) / v.length > 5000);
-        };
-        const good = nums.filter(i => !looksId(i)), named = good.filter(i => head && COUNT.test(name(i)));
-        // counts come at a steady beat (11:00, 11:15, 11:30); card swipes come at any second
-        const beat = body.map(r => this.time(r[tc])).filter(Boolean).map(t => t.min), gaps = new Map(); beat.forEach((m, i) => { if (i) { const g = Math.round(Math.abs(m - beat[i - 1]) * 60); gaps.set(g, (gaps.get(g) || 0) + 1); } });
-        const odd = beat.length > 2 && (Math.max(...gaps.values()) < (beat.length - 1) * 0.5 || beat.filter(m => m % 1).length > beat.length / 2);
-        let cc = pick.count != null ? pick.count : named.length ? named[0] : good.length && !odd ? good[0] : -1;
-        if (cc >= 0 && !nums.includes(cc)) cc = -1;
-
-        const recs = []; let bad = 0, sample = '', totals = 0;
-        body.forEach((r, i) => { const t = this.time(r[tc]), n = cc < 0 ? 1 : this.number(r[cc]); if (!t || n == null || n < 0) { if (r.some(c => /^(grand |sub)?-?\s*totals?\b/i.test(c))) totals++; else if (r.some(c => c)) { bad++; if (!sample) sample = `row ${r.line || i + 1}: ${r.filter(c => c).join(', ').slice(0, 60)}`; } return; } recs.push({ min: t.min, ampm: t.ampm, n, date: t.date }); });
-        if (!recs.length) return fail('No rows with both a time and a number were found.');
-        // dates may sit in their own column
-        if (!recs.some(r => r.date)) { const dc = cols.find(i => i !== tc && i !== cc && share(i, c => /^\d{4}-\d{1,2}-\d{1,2}$|^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(c || '') ? 1 : null) > 0.5); if (dc != null) { let k = 0; for (const r of body) { const t = this.time(r[tc]), n = cc < 0 ? 1 : this.number(r[cc]); if (!t || n == null || n < 0) continue; recs[k++].date = r[dc]; } } }
-        // 11:15, 12:00, 1:15 with no AM/PM: once the clock runs backwards it is afternoon
-        let guessed = false;
-        if (!recs.some(r => r.ampm) && recs.every(r => r.min < 13 * 60)) {
-            let add = 0, last = -1, day = recs[0].date;
-            for (const r of recs) { if (r.date !== day) { add = 0; last = -1; day = r.date; } if (r.min + add < last - 60 && last >= 10 * 60 && last < 13 * 60) { add = 720; guessed = true; } r.min += add; last = r.min; }
-        }
-        const days = [...new Set(recs.map(r => r.date).filter(Boolean))], day = days.length > 1 ? (days.includes(pick.day) ? pick.day : 'average') : null;
-        const use = day && day !== 'average' ? recs.filter(r => r.date === day) : recs, div = day === 'average' ? days.length : 1;
-        // spacing between rows
-        const u = [...new Set(use.map(r => r.min))].sort((a, b) => a - b); let step = 0;
-        if (cc >= 0 && u.length > 1) { const d = new Map(); for (let i = 1; i < u.length; i++) { const g = Math.round((u[i] - u[i - 1]) * 100) / 100; d.set(g, (d.get(g) || 0) + 1); } step = [...d].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]; if (step < 1) step = 0; if (step > 120) step = 60; }
-        const recs2 = use.map(r => ({ from: r.min, to: r.min + (step || 0), n: r.n / div }));
-        const total = recs2.reduce((a, r) => a + r.n, 0), first = u[0], last = u[u.length - 1] + step;
-        return { recs: recs2, total, first, last, step, perRow: cc < 0, rows: recs.length, bad, sample, totals, guessed, days, day, timeCol: tc, countCol: cc, times: times.map(i => ({ i, name: name(i) })), nums: nums.map(i => ({ i, name: name(i) })), ambiguous: (named.length !== 1 && good.length > 1) || times.length > 1 || (good.length > 0 && cc < 0) };
-    },
     // Spread records over bins. Totals are preserved; anything outside is reported.
     bin(recs, start, minutes, size) {
         const n = Math.max(1, Math.ceil(minutes / size)), bins = new Array(n).fill(0), end = start + minutes; let outside = 0;
@@ -110,23 +28,6 @@ const Csv = {
         return this.bin(recs, 0, minutes, newSize).bins.map((n, i) => n / (Math.min(minutes, (i + 1) * newSize) - i * newSize));
     },
 
-    // ---------- menus ----------
-    menu(rows) {
-        if (!rows.length) return { error: 'The file is empty.' };
-        const low = rows[0].map(c => c.toLowerCase()), find = re => low.findIndex(c => re.test(c));
-        const isHead = low.some(c => /^(station|counter|item|dish|name|food|menu item|location)$/.test(c)) || (find(/station|counter/) >= 0 && find(/item|dish/) >= 0);
-        const at = isHead ? { st: find(/station|counter|location|concept/), it: find(/item|dish|food|^name$/), tags: find(/tag|diet|label|allerg/), pop: find(/pop|weight|share|demand/), vegan: find(/^vegan/), vege: find(/^vegetarian|^veg$|^veggie/), gf: find(/gluten|^gf/), halal: find(/halal/), type: find(/^type|category/), day: find(/^(day|date|weekday)/), meal: find(/^meal( period)?$|^(daypart|period|service)$/) } : { st: 0, it: 1, tags: 2, pop: 3, vegan: -1, vege: -1, gf: -1, halal: -1, type: -1, day: -1, meal: -1 };
-        if (at.st < 0 || at.it < 0) return { error: 'The file needs a column for the station and a column for the item.' };
-        const yes = v => /^(y|yes|true|1|x|✓)$/i.test(String(v || '').trim()), out = []; let bad = 0;
-        for (const r of isHead ? rows.slice(1) : rows) {
-            const station = r[at.st] || '', item = r[at.it] || ''; if (!station || !item) { bad++; continue; }
-            const tags = ((at.tags >= 0 ? r[at.tags] || '' : '') + ' ' + (at.type >= 0 ? r[at.type] || '' : '')).toLowerCase();
-            const vegan = /\bvegan\b|\bvg\b/.test(tags) || (at.vegan >= 0 && yes(r[at.vegan])), vege = /vegetarian|\bveggie\b|\bveg\b|\bv\b/.test(tags) || (at.vege >= 0 && yes(r[at.vege]));
-            const p = at.pop >= 0 ? this.number(r[at.pop]) : null;
-            out.push({ station, day: at.day >= 0 ? r[at.day] || '' : '', meal: at.meal >= 0 ? r[at.meal] || '' : '', item: { name: item, veg: vegan ? 'vegan' : vege ? 'vegetarian' : 'meat', gf: /gluten.?free|\bgf\b/.test(tags) || (at.gf >= 0 && yes(r[at.gf])), halal: /halal/.test(tags) || (at.halal >= 0 && yes(r[at.halal])), pop: p == null ? 1 : Math.min(10, Math.max(0.1, p)) } });
-        }
-        return out.length ? { items: out, bad } : { error: 'No rows with both a station and an item were found.' };
-    },
     // best station for a name in the file, or null
     match(name, stations) {
         const n = s => s.toLowerCase().replace(/\(.*?\)/g, ' ').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim(), a = n(name); if (!a) return null;
@@ -163,6 +64,7 @@ const icon = n => s('svg', { class: 'i', viewBox: '0 0 24 24', 'aria-hidden': 't
 const clone = o => JSON.parse(JSON.stringify(o));
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const plural = (n, w) => `${n.toLocaleString('en-US')} ${w}${n === 1 ? '' : 's'}`;
+const num0 = v => Math.round(v).toLocaleString('en-US');
 const fmtMin = sec => sec / 60 < 9.95 ? (sec / 60).toFixed(1) : String(Math.round(sec / 60));
 const fmtDur = sec => sec < 60 ? `${Math.round(sec)} sec` : `${Math.floor(sec / 60)} min ${String(Math.floor(sec % 60)).padStart(2, '0')} sec`;
 const timeText = min => { const t = ((Math.round(min) % 1440) + 1440) % 1440; return `${(Math.floor(t / 60) + 11) % 12 + 1}:${String(t % 60).padStart(2, '0')} ${t < 720 ? 'AM' : 'PM'}`; };
@@ -184,11 +86,11 @@ class Chart {
         const n = pts.length, every = Math.max(1, Math.floor(n / 150)); this.pts = every > 1 ? pts.filter((_, i) => i % every === 0 || i === n - 1) : pts; this.tEnd = Math.max(tEnd, 60); this.draw();
     }
     draw() {
-        const W = this.el.clientWidth || this.w || 320, H = this.o.height, L = 28, B = 18, T = 8, O = this.o, P = this.pts; this.w = W;
+        const W = this.el.clientWidth || this.w || 320, H = this.o.height, B = 18, T = 8, O = this.o, P = this.pts; this.w = W;
         const sum = p => O.stacked ? O.series.reduce((a, q) => a + p[q.key], 0) : Math.max(...O.series.map(q => p[q.key]));
-        const peak = Math.max(O.min || 4, ...P.map(sum)), stepY = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000].find(v => peak / v <= 4) || 2000, max = Math.ceil(peak / stepY) * stepY;
+        const peak = Math.max(O.min || 4, ...P.map(sum)), stepY = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 20000].find(v => peak / v <= 4) || 50000, max = Math.ceil(peak / stepY) * stepY, L = Math.max(28, num0(max).length * 6.6 + 8);
         const X = this.X = t => L + t / this.tEnd * (W - L - 6), Y = v => T + (1 - v / max) * (H - T - B); this.svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-        const g = []; for (let v = 0; v <= max; v += stepY) g.push(s('line', { x1: L, x2: W, y1: Y(v), y2: Y(v), stroke: v ? '#e6e2d3' : '#a9b3a6', 'stroke-width': 1 }), s('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, String(v)));
+        const g = []; for (let v = 0; v <= max; v += stepY) g.push(s('line', { x1: L, x2: W, y1: Y(v), y2: Y(v), stroke: v ? '#e6e2d3' : '#a9b3a6', 'stroke-width': 1 }), s('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, num0(v)));
         const o0 = openMin(), hrs = this.tEnd / 3600, gap = hrs > 9 ? 180 : hrs > 5 ? 120 : hrs > 2.4 ? 60 : hrs > 1 ? 30 : 15;
         for (let m = Math.ceil(o0 / gap) * gap; (m - o0) * 60 <= this.tEnd; m += gap) { const x = X((m - o0) * 60); if (x < L + 8 || x > W - 14) continue; g.push(s('text', { x, y: H - 3, 'text-anchor': 'middle' }, timeText(m).replace(/ [AP]M/, ''))); }
         this.g.replaceChildren(...g);
@@ -232,10 +134,11 @@ const App = {
         this.hard = this.hardKey(Layout.data); this.owed = 0; this.alpha = 1; this.prev.f.fill(-1); this.prev.n = 0; Render._hops.clear(); this.saidDone = false;
         this.setIssues(this.sim.issues);
         for (const w of Object.values(Windows.open)) if (w.type === 'student' || !this.exists(w)) Windows.close(w.type); else Windows.rebuild(w);
-        this.follow = false; Render.need = true;
+        this.follow = false; Render.need = true; if (this.ff) this.ff.from = 0;
     },
     exists(w) { const k = { station: 'stations', connector: 'connectors', restroom: 'restrooms' }[w.type]; return !!k && (this.sim[k] || []).some(q => q.id === w.id); },
-    restart(play) { this.ff = null; this.build(); if (play != null) this.playing = play; this.refresh(true); },
+    stopSkip() { this.ff = null; UI.skip(); },
+    restart(play) { this.stopSkip(); this.build(); if (play != null) this.playing = play; this.refresh(true); },
     applySoft() {
         const sim = this.sim, now = new Map(stationsOf().map(q => [q.id, q]));
         for (const st of sim.stations) {
@@ -270,7 +173,7 @@ const App = {
     // ---------- modes and floors ----------
     setMode(m) {
         if (m === this.mode) return;
-        this.ff = null; this.mode = m; document.body.dataset.mode = m; UI.closePops();
+        this.stopSkip(); this.mode = m; document.body.dataset.mode = m; UI.closePops();
         if (m === 'edit') { // one floor at a time: the one being looked at
             const all = Render.all(); this.back = { all: Render.showAll, floor: Render.floor, cam: { ...Render.cam }, place: Render.place.map(q => ({ ...q })), fit: this.autoFit, W: innerWidth };
             if (all && !this.autoFit) { const c = Render.middle(); Render.setFloor(Render.floorAt(c.x, c.y)); }
@@ -279,6 +182,7 @@ const App = {
         } else {
             Editor.exit && Editor.exit(); this.canvasCursor(''); Render.editing = false; if (this.hardKey(Layout.data) !== this.hard) { const had = this.sim.time > 0; this.build(); if (had) this.toast('The layout changed, so the day starts again from opening time.'); } else this.applySoft(); if (isPhone()) UI.sheet('low');
             const b = this.back; Render.invalidate(); if (b && b.all && Layout.data.floors.length > 1) { Render.showAll = true; this.autoFit = b.fit || b.W !== innerWidth; if (!this.autoFit) { Render.cam = b.cam; Render.place = b.place; Render.floor = Math.min(b.floor, Layout.data.floors.length - 1); Render.rearrange(); } }
+            if (this.wasPlaying && !this.sim.done) { this.playing = true; this.owed = 0; } this.wasPlaying = false;
         }
         Render.invalidate(); this.layoutPage(); this.refresh(true);
     },
@@ -304,7 +208,7 @@ const App = {
 
     // ---------- time ----------
     toggle() { if (this.mode !== 'run') return; if (this.sim.done) { this.restart(true); return; } this.playing = !this.playing; this.owed = 0; UI.bar(); },
-    setSpeed(v) { this.speed = v; this.owed = 0; this.meas = null; UI.bar(); },
+    setSpeed(v) { this.speed = Render.speed = v; this.owed = 0; this.meas = null; UI.bar(); },
     endTime() { return Math.max(Layout.settings.durationMin * 60 + 1800, this.sim ? this.sim.time : 0); },
     rushTime() { // when the last 25 minutes brought in the most people
         const S = Layout.settings, n = S.durationMin; let sum = 0, best = 0, at = 0; const r = t => t < 0 || t >= n ? 0 : S.arrivalRates[Math.floor(t / S.binMin)] || 0;
@@ -336,7 +240,7 @@ const App = {
         }
         const t1 = performance.now(); if (n) this.perf.step = this.perf.step * 0.9 + (t1 - t0) * 0.1;
         if (sim.done && this.mode === 'run' && !this.saidDone) { this.saidDone = true; this.playing = false; UI.bar(); this.refresh(true); if (sim.stats.entered) this.toast(`The day is over. ${plural(sim.stats.fed, 'student')} got food${sim.stats.hungry ? `, ${sim.stats.hungry} left without any` : ''}.`, { label: 'Start again', run: () => this.restart(true) }); }
-        this.track();
+        this.track(); this.peek();
         const flash = this.flash && now < this.flash.until; if (flash || moved || this.mode === 'edit') Render.need = true;
         if (this.mode === 'run' && this.sel.some(e => e.type === 'student') && !Render.reduced) Render.need = true;
         if (Render.need) { Render.need = false; if (Render.draw({ ...this.scene(), now })) Render.need = true; this.perf.draws++; }
@@ -344,10 +248,14 @@ const App = {
         if (now - (this.slowAt || 0) > (this.playing || this.ff ? 250 : 600)) { this.slowAt = now; this.refresh(false); }
     },
     scene() { return { mode: this.mode, sim: this.sim, alpha: this.alpha, prev: this.prev, sel: this.sel, flash: this.flash, lineOf: q => this.lineOf(q) }; },
+    peek() { // on a phone, keep what a window is about in the strip above it, until the map is moved by hand
+        const g = this.mode === 'run' && !this.follow && !Input.pts.size && Windows.gap(); if (!g || g.w.hold === false) return; const f = Windows.focus(g.w)[0]; if (!f) return;
+        const dx = f.x < 24 ? 60 - f.x : f.x > innerWidth - 24 ? innerWidth - 60 - f.x : 0, dy = f.y < g.t || f.y > g.b ? g.y - f.y : 0; if (dx || dy) { const k = Render.reduced || g.w.type !== 'student' || Math.abs(dy) > 90 ? 1 : 0.3; g.w.moved = true; Render.panBy(dx * k, dy * k); }
+    },
     track() { // keep a chosen student in view
         const e = this.sel.find(q => q.type === 'student'); if (!e || this.mode !== 'run') return; const a = e.agent; if (a.state === 'gone') { this.follow = false; return; }
         if (e.floor !== a.floor) { e.floor = a.floor; if (Render.all()) Render.floor = a.floor; else if (a.floor !== Render.floor) this.setFloor(a.floor); }
-        if (this.follow && Render.shows(a.floor)) { const p = Render.agentScreen(a, this.scene()), m = Render.middle(), dx = m.x - p.x, dy = m.y - p.y, k = Render.reduced ? 1 : 0.12; if (Math.abs(dx) + Math.abs(dy) > 1) Render.panBy(dx * k, dy * k); }
+        if (this.follow && Render.shows(a.floor)) { const p = Render.agentScreen(a, this.scene()), m = Windows.gap() || Render.middle(), dx = m.x - p.x, dy = m.y - p.y, k = Render.reduced ? 1 : 0.12; if (Math.abs(dx) + Math.abs(dy) > 1) Render.panBy(dx * k, dy * k); }
     },
     // Every place that shows a line (signs, Now, station window) uses this one reading, so they never disagree.
     readLines() { const sim = this.sim; this.board = { sim, at: new Map(sim.stations.map(q => [q.id, { n: q.line.members.length, wait: sim.expectedWait(q) }])) }; Render.need = true; },
@@ -377,7 +285,7 @@ const App = {
     },
     obstacles(quiet) { // signs keep clear of the controls floating over the map
         const list = []; for (const e of [...$('left').children, $('legend'), $('zoom')]) { const r = e.getBoundingClientRect(); if (r.width) list.push({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }); }
-        const k = JSON.stringify(list); if (k !== this._ok) { this._ok = k; Render.avoid = list; Render._signs = null; Render.need = true; if (!quiet && this.autoFit && this.mode === 'run') Render.fit(); }
+        const k = JSON.stringify(list); if (k !== this._ok) { this._ok = k; Render.avoid = list; Render._signs = null; Render.need = true; if (!quiet && this.autoFit && this.mode === 'run' && !Windows.gap()) Render.fit(); }
     },
     hoverOn(k) { if ((k && k.id) !== (Render.hover && Render.hover.id)) { Render.hover = k; Render.need = true; } },
     canvasCursor(c) { if (Render.canvas.style.cursor !== c) Render.canvas.style.cursor = c; },
@@ -405,7 +313,7 @@ const UI = {
         for (const v of App.SPEEDS) $('speeds').append(h('button', { 'data-v': v, 'aria-pressed': 'false', 'aria-label': v === 1 ? 'Real time' : `${v} times real time`, onclick: () => App.setSpeed(v) }, v + 'x'));
         for (const q of $('modes').children) q.onclick = () => App.setMode(q.dataset.mode);
         $('play').onclick = () => App.toggle(); $('restart').onclick = () => { App.restart(App.playing); };
-        $('undo').onclick = () => Layout.undo(); $('redo').onclick = () => Layout.redo(); $('rush').onclick = () => App.skipTo(App.rushTime()); $('skipStop').onclick = () => { App.ff = null; this.skip(); App.refresh(true); };
+        $('undo').onclick = () => Layout.undo(); $('redo').onclick = () => Layout.redo(); $('rush').onclick = () => App.skipTo(App.rushTime()); $('skipStop').onclick = () => { App.stopSkip(); App.refresh(true); };
         const mid = k => { const m = Render.middle(); App.autoFit = false; Render.zoomAt(m.x, m.y, k); };
         $('zoomIn').onclick = () => mid(1.4); $('zoomOut').onclick = () => mid(1 / 1.4); $('zoomFit').onclick = () => { App.autoFit = true; App.follow = false; Render.fit(); };
         $('sheetGrip').onclick = () => this.sheet(document.body.dataset.sheet === 'low' ? 'mid' : document.body.dataset.sheet === 'mid' ? 'high' : 'low');
@@ -419,7 +327,7 @@ const UI = {
     sheet(s) { if (document.body.dataset.sheet === s) return; document.body.dataset.sheet = s; App.layoutPage(); Panel.update(true); },
     bar() {
         const sim = App.sim, p = App.playing && !sim.done, k = sim.done ? 'restart' : p ? 'pause' : 'play';
-        if (this._k !== k) { this._k = k; $('play').replaceChildren(icon(k)); $('play').setAttribute('aria-label', k === 'pause' ? 'Pause' : k === 'play' ? 'Play' : 'Start the day again'); $('play').title = k === 'pause' ? 'Pause (Space)' : k === 'play' ? 'Play (Space)' : 'Start the day again'; }
+        if (this._k !== k) { this._k = k; $('play').dataset.k = k; $('play').replaceChildren(icon(k)); $('play').setAttribute('aria-label', k === 'pause' ? 'Pause' : k === 'play' ? 'Play' : 'Start the day again'); $('play').title = k === 'pause' ? 'Pause (Space)' : k === 'play' ? 'Play (Space)' : 'Start the day again'; }
         setText($('clock'), timeText(Math.floor(openMin() + sim.time / 60 + 1e-6))); setText($('insideN'), String(sim.inside));
         for (const b of $('speeds').children) b.setAttribute('aria-pressed', String(+b.dataset.v === App.speed)); for (const b of $('modes').children) b.setAttribute('aria-pressed', String(b.dataset.mode === App.mode));
         $('undo').disabled = !Layout.canUndo(); $('redo').disabled = !Layout.canRedo(); if (!p) this.speed(true);
@@ -457,7 +365,7 @@ const UI = {
     },
     saveView() { try { localStorage.setItem('diningSim.view', JSON.stringify(Render.opts)); } catch (e) { /* private window */ } },
     issues() {
-        const L = App.issues.filter(i => i.level !== 'info'), b = $('issuesBtn'), err = L.some(i => i.level === 'error'); b.hidden = !App.issues.length; if (b.hidden) { this.closePops(); return; }
+        const L = App.issues.filter(i => i.level !== 'info'), b = $('issuesBtn'), err = L.some(i => i.level === 'error'); b.hidden = !App.issues.length; if (b.hidden) { $('issues').hidden = true; b.setAttribute('aria-expanded', 'false'); return; }
         b.className = 'chip ' + (err ? 'bad' : L.length ? 'warn' : ''); b.replaceChildren(icon(L.length ? 'warn' : 'info'), h('span', {}, String(L.length || App.issues.length)), h('span.t', {}, L.length === 1 ? 'problem' : L.length ? 'problems' : App.issues.length === 1 ? 'note' : 'notes')); b.setAttribute('aria-label', L.length ? plural(L.length, 'problem') : plural(App.issues.length, 'note')); if (!$('issues').hidden) this.issueMenu($('issues'));
     },
     issueMenu(el) {
@@ -518,12 +426,12 @@ const Input = {
         });
         c.addEventListener('pointermove', e => {
             const p = at(e); if (this.pts.has(e.pointerId)) this.pts.set(e.pointerId, p);
-            if (this.pinch && this.pts.size >= 2) { const q = this.span(); App.autoFit = false; App.follow = false; Render.panBy(q.x - this.pinch.x, q.y - this.pinch.y); Render.zoomAt(q.x, q.y, q.d / Math.max(10, this.pinch.d)); this.pinch = q; return; }
+            if (this.pinch && this.pts.size >= 2) { const q = this.span(); App.autoFit = false; App.follow = false; Windows.hold(true); Render.panBy(q.x - this.pinch.x, q.y - this.pinch.y); Render.zoomAt(q.x, q.y, q.d / Math.max(10, this.pinch.d)); this.pinch = q; return; }
             const o = this.one;
             if (o && o.id === e.pointerId) {
                 if (o.editor) { Editor.pointerMove && Editor.pointerMove(Render.toWorld(p.x, p.y), e); App.requestDraw(); return; }
                 if (!o.moved && Math.hypot(p.x - o.x, p.y - o.y) > (o.touch ? 9 : 4)) { o.moved = true; o.px = p.x; o.py = p.y; }
-                if (o.moved) { Render.panBy(p.x - o.px, p.y - o.py); o.px = p.x; o.py = p.y; App.autoFit = false; App.follow = false; App.canvasCursor('grabbing'); } return;
+                if (o.moved) { Render.panBy(p.x - o.px, p.y - o.py); o.px = p.x; o.py = p.y; App.autoFit = false; App.follow = false; Windows.hold(true); App.canvasCursor('grabbing'); } return;
             }
             if (e.pointerType === 'touch' || this.pts.size) return;
             if (edit()) { Editor.pointerMove && Editor.pointerMove(Render.toWorld(p.x, p.y), e); App.canvasCursor((Editor.cursor && Editor.cursor(Render.toWorld(p.x, p.y))) || 'grab'); App.requestDraw(); } else { const k = Render.pick(p.x, p.y, App.scene()); App.canvasCursor(k ? 'pointer' : ''); App.hoverOn(k && k.type === 'connector' ? k : null); }
@@ -548,7 +456,7 @@ const Input = {
     },
     key(e) {
         const t = e.target, typing = t.matches && t.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]'), mod = e.ctrlKey || e.metaKey;
-        if ($('dialog').open) return;
+        if (document.querySelector('dialog[open]')) return;
         if (e.key === 'Escape' && !typing && !$('menu').hidden + !$('view').hidden + !$('issues').hidden) { const b = document.querySelector('.barbtn[aria-expanded=true], .chip[aria-expanded=true]'); UI.closePops(); if (b) b.focus(); return; }
         if (typing) return;
         if (mod && /^[zy]$/i.test(e.key)) { e.preventDefault(); (e.key.toLowerCase() === 'y' || e.shiftKey) ? Layout.redo() : Layout.undo(); return; }
@@ -558,7 +466,7 @@ const Input = {
         const m = Render.middle();
         if (e.key === '+' || e.key === '=') { App.autoFit = false; Render.zoomAt(m.x, m.y, 1.3); } else if (e.key === '-') { App.autoFit = false; Render.zoomAt(m.x, m.y, 1 / 1.3); } else if (e.key === '0') $('zoomFit').click();
         else if (t === Render.canvas && App.mode === 'run' && /^Arrow/.test(e.key)) { e.preventDefault(); App.autoFit = App.follow = false; Render.panBy(e.key === 'ArrowLeft' ? 60 : e.key === 'ArrowRight' ? -60 : 0, e.key === 'ArrowUp' ? 60 : e.key === 'ArrowDown' ? -60 : 0); }
-        else if (e.key === 'Escape') { const k = Object.keys(Windows.open).pop(); if (k) Windows.close(k); }
+        else if (e.key === 'Escape') { const k = Object.keys(Windows.open).find(k => Windows.open[k].el.contains(t)) || Object.keys(Windows.open).pop(); if (k) Windows.close(k); }
     }
 };
 
@@ -567,24 +475,25 @@ const Input = {
 // =====================================================================
 const Windows = {
     open: {},
-    show(e) {
+    show(e, from) { // from: the button it was opened with by keyboard, which gets the focus back
         const slot = e.type === 'student' ? 'student' : 'place'; if (isPhone()) for (const k of Object.keys(this.open)) this.close(k); else for (const k of Object.keys(this.open)) if ((this.open[k].type === 'student') === (slot === 'student')) { this.at = this.at || {}; this.close(k); }
         const w = this.open[e.type] = { ...e, floor: e.agent ? e.agent.floor : null }; w.title = h('h2'); w.dot = h('span.dot'); w.body = h('div.body');
-        w.el = h('section.win', { role: 'dialog', 'aria-label': 'Details' }, h('header', {}, w.dot, w.title, h('button', { 'aria-label': 'Close', onclick: () => this.close(e.type) }, icon('x'))), w.body); $('windows').append(w.el);
-        this[e.type](w); this.place(w, slot); this.drag(w, slot); this.sync(); this.update();
+        w.title.id = 'win-' + e.type; w.el = h('section.win', { role: 'dialog', 'aria-labelledby': w.title.id, tabindex: '-1' }, h('header', {}, w.dot, w.title, h('button', { 'aria-label': 'Close', onclick: () => this.close(e.type) }, icon('x'))), w.body); $('windows').append(w.el);
+        this[e.type](w); this.sync(); this.update(); this.place(w, slot); this.drag(w, slot); // placed last: its size and what it is about are known by then
+        if (from) { w.from = from; w.el.focus({ preventScroll: true }); }
     },
     place(w, slot) {
         const pos = this.at && this.at[slot], r = w.el.getBoundingClientRect(), pw = parseFloat(getComputedStyle(document.body).getPropertyValue('--panel')) || 0, bar = $('bar').offsetHeight;
         let x = pos ? pos.x : slot === 'student' ? 12 : innerWidth - pw - r.width - 12, y = pos ? pos.y : slot === 'student' ? Math.max(bar + 170, Math.min($('left').getBoundingClientRect().bottom + 10, innerHeight - r.height - 60)) : bar + 12;
         if (!pos && !isPhone()) { // the usual corner, unless that hides what was clicked
             const see = this.focus(w), others = Object.values(this.open).filter(o => o !== w).map(o => o.el.getBoundingClientRect()), hide = (a, b, q) => see.reduce((n, f) => n + (a < f.x + 14 && a + r.width > f.x - 14 && b < f.y + 14 && b + r.height > f.y - 14 ? q : 0), 0), cost = (a, b) => hide(a, b, 10) + others.reduce((n, o) => n + (a < o.right && a + r.width > o.left && b < o.bottom && b + r.height > o.top ? 6 : 0), 0);
-            if (hide(x, y, 1)) { let best = cost(x, y); const X = innerWidth - pw - r.width - 12, Y = Math.max(bar + 64, innerHeight - r.height - 60); for (const a of [X, 12, X / 2, X - 60]) for (const b of [bar + 12, bar + 64, (bar + 64 + Y) / 2, Y]) { const c = cost(a, b) + (b < bar + 60 && a < X - 1 ? 1 : 0); if (c < best) { best = c; x = a; y = b; } } }
+            if (hide(x, y, 1)) { let best = cost(x, y); const X = innerWidth - pw - r.width - 12, Y = Math.max(bar + 64, innerHeight - r.height - 60); for (const a of [X, 12, X / 2, X - 60, see[0].x + 30, see[0].x - r.width - 30].filter(v => v >= 4 && v <= X)) for (const b of [bar + 12, bar + 64, (bar + 64 + Y) / 2, Y]) { const c = cost(a, b) + (b < bar + 60 && a < X - 1 ? 1 : 0); if (c < best) { best = c; x = a; y = b; } } }
         }
         w.el.style.left = clamp(x, 4, Math.max(4, innerWidth - r.width - 4)) + 'px'; w.el.style.top = clamp(y, bar + 4, Math.max(bar + 4, innerHeight - 60)) + 'px'; w.el.style.maxHeight = isPhone() ? '' : `calc(100vh - ${Math.round(parseFloat(w.el.style.top)) + 12}px)`;
     },
     focus(w) { // page positions of the things this window is about
         const at = (x, y, i) => { if (!Render.shows(i)) return []; const p = Render.toScreen(x, y, i), c = Render.canvas.getBoundingClientRect(); return [{ x: p.x + c.left, y: p.y + c.top }]; };
-        if (w.type === 'student') return at(w.agent.x, w.agent.y, w.agent.floor);
+        if (w.type === 'student') { if (!Render.shows(w.agent.floor)) return []; const p = Render.agentScreen(w.agent, App.scene()), c = Render.canvas.getBoundingClientRect(); return [{ x: p.x + c.left, y: p.y + c.top }]; } // agents are in metres, places in plan px
         if (w.type === 'connector') { const c = Layout.data.connectors.find(q => q.id === w.id); return c ? c.ends.flatMap(e => at(e.x + e.w / 2, e.y + e.h / 2, Layout.data.floors.findIndex(f => f.id === e.floor))) : []; }
         const o = App.findPlace(w.id); return o ? at(o.q.x + o.q.w / 2, o.q.y + o.q.h / 2, o.i) : [];
     },
@@ -592,7 +501,15 @@ const Windows = {
         const hd = w.el.firstChild; let d = null; hd.addEventListener('pointerdown', e => { if (e.target.closest('button') || isPhone()) return; const r = w.el.getBoundingClientRect(); d = { x: e.clientX - r.left, y: e.clientY - r.top }; hd.setPointerCapture(e.pointerId); });
         hd.addEventListener('pointermove', e => { if (!d) return; (this.at || (this.at = {}))[slot] = { x: e.clientX - d.x, y: e.clientY - d.y }; this.place(w, slot); }); hd.addEventListener('pointerup', () => { d = null; }); hd.addEventListener('pointercancel', () => { d = null; });
     },
-    close(k) { const w = this.open[k]; if (!w) return; w.el.remove(); delete this.open[k]; if (k === 'student') App.follow = false; this.sync(); },
+    close(k) {
+        const w = this.open[k]; if (!w) return; const inside = w.el.contains(document.activeElement); w.el.remove(); delete this.open[k]; if (k === 'student') App.follow = false; this.sync();
+        if (inside && w.from) { const b = w.from.isConnected ? w.from : document.querySelector(`.lines [data-id="${CSS.escape(w.id)}"]`); if (b) b.focus(); }
+        if (w.moved && App.autoFit && App.mode === 'run' && !Object.keys(this.open).length) Render.fit(); // put the map back as it was
+    },
+    gap() { // on a phone a window covers the lower part of the map: what is left to look at, or null
+        const w = isPhone() && Object.values(this.open)[0]; if (!w || !w.el.isConnected) return null; const t = $('left').getBoundingClientRect().bottom + 36, b = w.el.getBoundingClientRect().top - 26; return { w, t, b: Math.max(t + 10, b), x: innerWidth / 2, y: (t + Math.max(t + 10, b)) / 2 };
+    },
+    hold(off) { for (const w of Object.values(this.open)) w.hold = !off; },
     rebuild(w) { w.body.replaceChildren(); this[w.type](w); this.update(); },
     sync() { App.sel = Object.values(this.open); Render.need = true; },
     update() { for (const w of Object.values(this.open)) if (w.tick) w.tick(); },
@@ -679,7 +596,7 @@ const Now = {
         r.start.hidden = sim.time > 0 || App.playing || !!App.ff; setText(r.wait, String(n.waiting)); r.food.replaceChildren(C ? fmtMin(W / C) : '-', C ? h('small', {}, ' min') : ''); setText(r.fed, String(st.fed)); setText(r.hungry, String(st.hungry)); for (const k in n) setText(r['k_' + k], String(n[k]));
         this.chart.update(sim.series.map(p => ({ t: p.t, eating: p.seated, waiting: p.waiting, walking: p.walking + p.riding + (p.restroom || 0) })), Math.max(sim.time, Math.min(App.endTime(), 3600)));
         const key = sim.stations.map(q => q.id + q.name + q.color).join(); if (this.key !== key) {
-            this.key = key; const order = { food: 0, drinks: 1, dessert: 2, dish: 3 }, many = Layout.data.floors.length > 1; this.rows = sim.stations.slice().sort((a, b) => order[a.kind] - order[b.kind]).map(q => { const o = { id: q.id, q: h('span.q'), p: h('span.pill') }; o.el = h('button', { title: many ? Layout.data.floors[q.floor].name : null, onclick: () => { App.goPlace(q.id); Windows.show({ type: 'station', id: q.id }); } }, h('span.nm', {}, h('span.dot', { style: `background:${q.color}` }), h('span', {}, q.name)), o.q, o.p); return o; });
+            this.key = key; const order = { food: 0, drinks: 1, dessert: 2, dish: 3 }, many = Layout.data.floors.length > 1; this.rows = sim.stations.slice().sort((a, b) => order[a.kind] - order[b.kind]).map(q => { const o = { id: q.id, q: h('span.q'), p: h('span.pill') }; o.el = h('button', { title: many ? Layout.data.floors[q.floor].name : null, 'data-id': q.id, onclick: e => { App.goPlace(q.id); Windows.show({ type: 'station', id: q.id }, e.detail ? null : e.currentTarget); } }, h('span.nm', {}, h('span.dot', { style: `background:${q.color}` }), h('span', {}, q.name)), o.q, o.p); return o; });
             r.lines.replaceChildren(...(this.rows.length ? this.rows.map(o => o.el) : [h('p', {}, 'This layout has no stations yet.')]));
         }
         const by = new Map(sim.stations.map(q => [q.id, q])); for (const o of this.rows) { const q = by.get(o.id); if (!q) continue; const { wait: w, n: m } = App.lineOf(q), k = Render.status(w, q.open); setText(o.q, m ? m + ' in line' : 'No line'); setText(o.p, q.open ? Render.waitText(w) : 'Closed'); if (o.k !== k) { o.k = k; o.p.className = 'pill ' + k; } }
@@ -711,7 +628,7 @@ const Find = {
     apply(fix) {
         const fresh = App.fullKey() === this.fixKey; if (this.result && !this.snaps.length) this.keep('Before');
         if (fix.layout) { // copy over only what the idea changed, so later edits survive
-            const F = Layout.data; for (const nf of fix.layout.floors) { const of = this.fixBase.floors.find(f => f.id === nf.id), cf = F.floors.find(f => f.id === nf.id); if (!cf || !of) continue; for (const kind of ['stations', 'tables', 'walls', 'entrances', 'exits']) for (const n of nf[kind]) { const o = of[kind].find(q => q.id === n.id), c = cf[kind].find(q => q.id === n.id); if (!o) { if (!c) cf[kind].push(clone(n)); continue; } if (c) for (const k in n) if (JSON.stringify(n[k]) !== JSON.stringify(o[k])) c[k] = clone(n[k]); } }
+            const F = Layout.data; for (const nf of fix.layout.floors) { const of = this.fixBase.floors.find(f => f.id === nf.id), cf = F.floors.find(f => f.id === nf.id); if (!cf || !of) continue; for (const kind of ['stations', 'tables', 'walls', 'entrances', 'exits', 'restrooms']) for (const n of nf[kind] || []) { const o = (of[kind] || []).find(q => q.id === n.id), c = (cf[kind] = cf[kind] || []).find(q => q.id === n.id); if (!o) { if (!c) cf[kind].push(clone(n)); continue; } if (c) for (const k in n) if (JSON.stringify(n[k]) !== JSON.stringify(o[k])) c[k] = clone(n[k]); } }
         }
         if (fix.settings) Layout.settings = Layout.cleanSettings(fix.settings(clone(Layout.settings)));
         if (fresh) { this.result = fix.result; this.settings = clone(Layout.settings); this.key = App.fullKey(); }
@@ -736,7 +653,7 @@ const Find = {
     },
     fixList() {
         const old = this.fixKey !== this.now, words = { clear: 'Better on every day we tried', maybe: 'Better on some days, not all', none: 'No real difference' };
-        return h('div.block', {}, head('Changes worth trying', 'Minutes saved per student, compared with doing nothing. This counts time in food lines, time looking for a seat, plus 45 minutes for anyone who leaves without eating or gets stuck and 15 for anyone who takes the food to go. Results come from simulated students and estimated service times. When two numbers are close, either could come out ahead on a real day.'), old && h('div.note.gold', {}, 'These were worked out before your latest change.'), h('div', {}, ...this.fixes.map(f => h('div.fix', {}, h('div.save', {}, f.sure === 'none' ? '0' : f.saved.toFixed(1), h('small', {}, 'min saved')), h('div', {}, h('b', {}, f.title), h('p', {}, f.note ? f.note[0].toUpperCase() + f.note.slice(1) : ''), h('span.sure', {}, words[f.sure] || '', f.tied ? '. Too close to call with the top fix' : '')), h('button.btn.small', { onclick: () => this.apply(f), 'aria-label': 'Try it: ' + f.title }, 'Try it')))));
+        return h('div.block', {}, head('Changes worth trying', 'Minutes saved per student, compared with doing nothing. The best one comes first.'), h('details', { open: !!this.how, ontoggle: e => { this.how = e.target.open; } }, h('summary', {}, 'How this is worked out'), h('p', { style: 'font-size:13px;color:var(--ink2)' }, 'We add up time in food lines and time looking for a seat. Anyone who leaves without eating or gets stuck counts as 45 minutes, and anyone who takes the food to go counts as 15. The students are simulated and the service times are estimates, so when two numbers are close, either could come out ahead on a real day.')), old && h('div.note.gold', {}, 'These were worked out before your latest change.'), h('div', {}, ...this.fixes.map(f => h('div.fix', {}, h('div.save', {}, f.sure === 'none' ? '0' : f.saved.toFixed(1), h('small', {}, 'min saved')), h('div', {}, h('b', {}, f.title), h('p', {}, f.note ? f.note[0].toUpperCase() + f.note.slice(1) : ''), h('span.sure', {}, words[f.sure] || '', f.tied ? '. Too close to call with the top fix' : '')), h('button.btn.small', { onclick: () => this.apply(f), 'aria-label': 'Try it: ' + f.title }, 'Try it')))));
     },
     different() { const S = this.cmp != null ? this.snaps[this.cmp] : null, R = this.result; return !!S && !(S.r.fed === R.fed && JSON.stringify(S.r.stations.map(q => q.served)) === JSON.stringify(R.stations.map(q => q.served))); },
     compare(old) {
@@ -744,7 +661,7 @@ const Find = {
         if (S) {
             const same = !this.different(); const M = [['Minutes in food lines, per student', r => r.avgWaitTotal / 60, 1, 0.15], ['Minutes waiting per food line', r => r.foodWait / 60, 1, 0.15], ['One in ten food waits is over (min)', r => r.foodWaitP90 / 60, 1, 0.3], ['Left without eating', r => r.hungry, 0, 1], ['Took food to go, no seat', r => r.toGo || 0, 0, 1], ['Could not find a seat', r => r.seatWaiters, 0, 1], ['Got food', r => r.fed, 0, 5, true], ['Most people inside at once', r => r.peakInside, 0, 4]];
             box.append(h('div.row', {}, h('label', { for: 'snapPick' }, 'Compare with'), h('select', { id: 'snapPick', style: 'width:auto;max-width:190px', onchange: e => { this.cmp = +e.target.value; this.render(); } }, ...this.snaps.map((q, i) => h('option', { value: i, selected: i === this.cmp }, q.name))), h('button.btn.link', { onclick: () => { this.snaps.splice(this.cmp, 1); this.cmp = this.snaps.length ? 0 : null; this.saveSnaps(); this.render(); } }, 'Remove')));
-            box.append(same ? h('p', { style: 'color:var(--ink2)' }, 'This is the same result. Change something, then run the day again to compare.') : h('table.wide', {}, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, S.name), h('th', {}, old ? 'Last run' : 'Now'), h('th', {}, 'Change'))), h('tbody', {}, ...M.map(([t, f, d, eps, up]) => { const a = f(S.r), b = f(R), c = b - a, small = Math.abs(c) < eps; return h('tr', {}, h('td', {}, t), h('td', {}, a.toFixed(d)), h('td', {}, b.toFixed(d)), h('td', {}, small ? 'Same' : h('span', { class: t.startsWith('Most') ? '' : (c < 0) === !up ? 'better' : 'worse' }, (c > 0 ? '+' : '\u2212') + Math.abs(c).toFixed(d) + (t.startsWith('Most') ? '' : (c < 0) === !up ? ' better' : ' worse')))); }))));
+            box.append(same ? h('p', { style: 'color:var(--ink2)' }, 'This is the same result. Change something, then run the day again to compare.') : h('table.wide', {}, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, S.name), h('th', {}, old ? 'Last run' : 'Now'), h('th', {}, 'Change'))), h('tbody', {}, ...M.map(([t, f, d, eps, up]) => { const a = f(S.r).toFixed(d), b = f(R).toFixed(d), c = +(b - a).toFixed(d), plain = t.startsWith('Most') || Math.abs(f(R) - f(S.r)) < eps, good = (c < 0) === !up; return h('tr', {}, h('td', {}, t), h('td', {}, a), h('td', {}, b), h('td', {}, !c ? 'Same' : h('span', { class: plain ? '' : good ? 'better' : 'worse' }, (c > 0 ? '+' : '\u2212') + Math.abs(c).toFixed(d) + (plain ? '' : good ? ' better' : ' worse')))); }))));
         } else box.append(h('p', { style: 'color:var(--ink2);font-size:13px' }, 'Save this result, change something, then run the day again to see the difference.'));
         box.append(h('div.row', { style: 'flex-wrap:nowrap' }, inp, h('button.btn', { disabled: old || !!this.busy, title: old ? 'Run the day again first' : null, onclick: () => { this.keep(inp.value.trim()); this.render(); App.toast('Saved. New results will be compared with this one.'); } }, 'Save to compare'))); return box;
     },
@@ -760,7 +677,7 @@ const Setup = {
         const r = this.r = {}, num = (id, attrs, onset) => { const i = h('input', { type: 'number', id, inputmode: 'decimal', ...attrs }); this.wire(i, onset); return i; }; this.inputs = [];
         const field = (id, label, help, unit, attrs, get, set) => { const i = num(id, attrs, set); this.inputs.push({ i, get }); return h('div.field', {}, h('label', { for: id }, label), h('p', {}, help), h('div.ctl', {}, i, h('span', {}, unit))); };
         const S = () => Layout.settings, pct = k => [() => Math.round(S()[k] * 100), v => { S()[k] = clamp(v / 100, 0, 1); }], val = (k, lo, hi) => [() => +S()[k].toFixed(2), v => { S()[k] = clamp(v, lo, hi); }], P = { min: 0, max: 100, step: 5 };
-        r.total = num('totalStudents', { min: 0, step: 10 }, v => { const t = this.total(); const s = S(); if (t > 0) s.arrivalRates = s.arrivalRates.map(q => q * v / t); else s.arrivalRates = Array.from({ length: this.bins() }, () => v / s.durationMin); this.capRates(); });
+        r.total = num('totalStudents', { min: 0, step: 10 }, v => this.setTotal(v));
         r.open = h('input', { type: 'time', id: 'openTime' }); r.open.addEventListener('change', () => { if (/^\d\d:\d\d$/.test(r.open.value)) { S().openTime = r.open.value; Layout.changed('settings'); } else this.sync(); });
         r.len = num('openLen', { min: 5, max: 1440, step: 15 }, v => { S().durationMin = clamp(Math.round(v), 5, 1440); const n = this.bins(); while (S().arrivalRates.length < n) S().arrivalRates.push(0); });
         r.size = h('select', { id: 'binSize', onchange: e => { const s = S(), m = +e.target.value; s.arrivalRates = Csv.rebin(s.arrivalRates, s.binMin, m, s.durationMin); s.binMin = m; Layout.changed('settings'); } });
@@ -769,15 +686,28 @@ const Setup = {
                 h('div.row.between', { style: 'flex-wrap:nowrap;align-items:end' }, h('label', { style: 'flex:1' }, 'Total students', r.total), h('label', { style: 'flex:1' }, 'Each bar is', r.size)),
                 h('div.row.between', { style: 'flex-wrap:nowrap;align-items:end' }, h('label', { style: 'flex:1' }, 'Opens at', r.open), h('label', { style: 'flex:1' }, 'Open for (minutes)', r.len)), r.closes = h('p', { style: 'font-size:13px;color:var(--ink2)' }),
                 r.det = h('details', {}, h('summary', {}, 'Type exact numbers'), r.nums = h('div.numgrid')),
-                h('div.row', {}, h('button.btn', { onclick: () => pickFile('.csv,.tsv,.txt,text/csv,text/plain', (t, n) => Importer.counts(t, n)) }, 'Import door counts'), h('button.btn.link', { onclick: () => download('sample-door-counts.csv', this.sample(), 'text/csv') }, 'Sample file'))),
-            h('div.block', {}, head('Diets', 'How common each diet is. The shares always add up to 100%.'), r.mix = h('div.mix'), r.diets = h('div.block')),
+                DataUI.block('attendance')),
+            h('div.block', {}, head('Diets', 'How common each diet is. Raising one lowers the others, so they always add up to 100%.'), r.mix = h('div.mix'), r.diets = h('div.block')),
             h('div.block', {}, head('How students behave'),
-                field('sPat', 'Patience', 'How long people stand in line before they look for something else.', 'min', { min: 0.5, max: 120, step: 1 }, ...val('patienceMin', 0.5, 120)), field('sEat1', 'Quickest meal', 'Shortest time at a table.', 'min', { min: 1, max: 180, step: 1 }, ...val('eatMinMin', 0.5, 240)), field('sEat2', 'Longest meal', 'Longest time at a table.', 'min', { min: 1, max: 180, step: 1 }, ...val('eatMaxMin', 0.5, 240)),
+                field('sPat', 'Patience', 'How long people stand in line before they look for something else.', 'min', { min: 0.5, max: 120, step: 1 }, ...val('patienceMin', 0.5, 120)), field('sEat1', 'Quickest meal', 'Shortest time at a table.', 'min', { min: 1, max: 180, step: 1 }, val('eatMinMin')[0], v => this.setMeal('eatMinMin', v)), field('sEat2', 'Longest meal', 'Longest time at a table.', 'min', { min: 1, max: 180, step: 1 }, val('eatMaxMin')[0], v => this.setMeal('eatMaxMin', v)),
                 field('sDec', 'Know what they want', 'Walk straight to a station. The rest look around first.', '%', P, ...pct('pDecisive')), field('sGrp', 'Come with friends', 'Groups of 2 to 4 who sit together.', '%', P, ...pct('pGroup')), field('sDri', 'Get a drink', 'Stop for a drink after their food.', '%', P, ...pct('pDrink')), field('sDes', 'Get dessert', 'Go for dessert after eating.', '%', P, ...pct('pDessert')), field('sSec', 'Go back for seconds', 'Join a food line again.', '%', P, ...pct('pSeconds')), this.slider(field, 'sWc', 'Uses the restroom', 'Goes once during the visit.', 'pRestroom'), field('sLift', 'Need the elevator', 'Cannot use stairs.', '%', { min: 0, max: 100, step: 1 }, ...pct('pStepFree')),
                 field('sSpd', 'Walking speed', '1.3 is a normal walk. 1.0 is a stroll.', 'm/s', { min: 0.3, max: 3, step: 0.1 }, ...val('walkSpeed', 0.3, 3))),
-            h('div', {}, h('button.btn', { onclick: () => { Layout.settings = Layout.defaultSettings(); Layout.changed('settings'); App.undoToast('Setup is back to the starting values.'); } }, 'Reset all of setup')));
-        for (const d of DIETS()) { const id = 'mix-' + d, set = v => { S().dietMix[d] = clamp(v, 0, 1000); if (!DIETS().some(k => S().dietMix[k] > 0)) S().dietMix.omnivore = 1; }, rg = h('input', { type: 'range', min: 0, max: 100, id: id + '-r', 'aria-label': DiningEngine.DIET_LABEL[d] }), nb = num(id, { min: 0, max: 1000, step: 1 }, set), out = h('output'); rg.addEventListener('input', () => { set(+rg.value); this.syncMix(); }); rg.addEventListener('change', () => Layout.changed('settings')); (this.mix = this.mix || []).push({ d, rg, nb, out }); r.diets.append(h('div.diet', {}, h('label.key', { for: id }, h('span.dot', { style: `background:${Render.DIET[d]}` }), DiningEngine.DIET_LABEL[d]), rg, nb, out)); }
+            h('div', {}, h('button.btn', { onclick: () => { Layout.settings = Layout.startSettings(); Layout.changed('settings'); App.undoToast('Setup is back to the starting values.'); } }, 'Reset all of setup')));
+        for (const d of DIETS()) { const id = 'mix-' + d, set = v => this.setShare(d, v), rg = h('input', { type: 'range', min: 0, max: 100, id: id + '-r', 'aria-label': `${DiningEngine.DIET_LABEL[d]} share` }), nb = num(id, { min: 0, max: 100, step: 1 }, set); rg.addEventListener('input', () => { set(+rg.value); this.syncMix(); }); rg.addEventListener('change', () => Layout.changed('settings')); (this.mix = this.mix || []).push({ d, rg, nb }); r.diets.append(h('div.diet', {}, h('label.key', { for: id }, h('span.dot', { style: `background:${Render.DIET[d]}` }), DiningEngine.DIET_LABEL[d]), rg, nb, h('span', { 'aria-hidden': 'true' }, '%'))); }
         this.dragBars(); this.sync();
+    },
+    setMeal(k, v) { // the quickest meal can never be longer than the longest one
+        const s = Layout.settings, min = k === 'eatMinMin'; v = s[k] = clamp(v, 0.5, 240); if (s.eatMinMin <= s.eatMaxMin) return;
+        s[min ? 'eatMaxMin' : 'eatMinMin'] = v; App.toast(`${min ? 'Longest' : 'Quickest'} meal is now ${v} min too, so the two still fit together.`);
+    },
+    // One number per diet: its share. Changing one makes room by shrinking or growing the others alike.
+    setShare(d, v) {
+        const s = Layout.settings, rest = m => DIETS().reduce((a, k) => a + (k === d ? 0 : m[k] || 0), 0), m = rest(s.dietMix) > 0 ? s.dietMix : (this.mixes || {})[d] || Layout.defaultSettings().dietMix, r = rest(m) || 1; v = clamp(v, 0, 100);
+        if (rest(s.dietMix) > 0) (this.mixes = this.mixes || {})[d] = { ...s.dietMix }; const out = {}; for (const k of DIETS()) out[k] = k === d ? v : +((m[k] || 0) / r * (100 - v)).toFixed(3); s.dietMix = out;
+    },
+    shares() { // whole numbers that add up to exactly 100
+        const m = Layout.settings.dietMix, t = DIETS().reduce((a, d) => a + m[d], 0) || 1, L = DIETS().map(d => { const p = m[d] / t * 100, n = Math.floor(p + 1e-6); return { d, n, f: p - n }; }); let left = 100 - L.reduce((a, q) => a + q.n, 0);
+        for (const q of L.slice().sort((a, b) => b.f - a.f)) if (left > 0 && q.f > 1e-6) { q.n++; left--; } return Object.fromEntries(L.map(q => [q.d, q.n]));
     },
     slider(field, id, label, help, key) { // a share that is dragged instead of typed
         const i = h('input', { type: 'range', id, min: 0, max: 100, step: 5 }), o = h('output', { for: id }), get = () => Math.round((Layout.settings[key] || 0) * 100), say = () => setText(o, i.value + '%');
@@ -789,23 +719,29 @@ const Setup = {
     width(i) { const s = Layout.settings; return Math.min(s.durationMin, (i + 1) * s.binMin) - i * s.binMin; },
     count(i) { return (Layout.settings.arrivalRates[i] || 0) * this.width(i); },
     total() { let t = 0; for (let i = 0; i < this.bins(); i++) t += this.count(i); return t; },
+    // A new total keeps the shape of the day. After a visit to zero, the last shape that had students in it comes back.
+    setTotal(v) {
+        const s = Layout.settings, n = this.bins(), sum = r => r.reduce((a, q, i) => a + (i < n ? q * this.width(i) : 0), 0); let r = s.arrivalRates.slice(0, n);
+        if (!(sum(r) > 0)) { const d = Layout.defaultSettings(), g = this.good || { rates: d.arrivalRates, bin: d.binMin, len: d.durationMin }; r = Csv.rebin(g.rates, g.bin, s.binMin, Math.max(g.len, s.durationMin)).slice(0, n); while (r.length < n) r.push(0); if (!(sum(r) > 0)) r = r.map(() => 1); }
+        const top = Math.max(...r), most = Math.floor(sum(r) * 200 / top); if (v > most) { v = most; App.toast(`At most 200 students a minute can come in, so the total is ${most.toLocaleString('en-US')}.`); }
+        const k = v / sum(r); s.arrivalRates = r.map(q => q * k);
+    },
     capRates() { const s = Layout.settings; if (s.arrivalRates.some(v => v > 200)) { s.arrivalRates = s.arrivalRates.map(v => Math.min(200, v)); App.toast('That is more than 200 students a minute, so it was capped.'); } },
-    sample() { const s = Layout.settings, o = openMin(); return 'Time,Students\r\n' + Array.from({ length: this.bins() }, (_, i) => `${timeText(o + i * s.binMin)},${Math.round(this.count(i))}`).join('\r\n') + '\r\n'; },
     dragBars() {
-        const el = this.r.bars; let on = null; const move = e => { const b = el.getBoundingClientRect(), i = on.i, v = clamp((b.bottom - 2 - e.clientY) / (b.height - 20), 0, 1.25) * on.max; Layout.settings.arrivalRates[i] = Math.min(200, Math.round(v) / this.width(i)); on.bar.classList.add('on'); this.paint(on.max); setText(on.bar.querySelector('em'), String(Math.round(this.count(i)))); if (document.activeElement !== this.r.total) this.r.total.value = Math.round(this.total()); };
+        const el = this.r.bars; let on = null; const move = e => { const b = el.getBoundingClientRect(), i = on.i, v = clamp((b.bottom - 2 - e.clientY) / (b.height - 20), 0, 1.25) * on.max; Layout.settings.arrivalRates[i] = Math.min(200, Math.round(v) / this.width(i)); on.bar.classList.add('on'); this.paint(on.max); setText(on.bar.querySelector('em'), num0(this.count(i))); if (document.activeElement !== this.r.total) this.r.total.value = Math.round(this.total()); };
         el.addEventListener('pointerdown', e => { const bar = e.target.closest('.bar'); if (!bar || e.button) return; e.preventDefault(); el.setPointerCapture(e.pointerId); on = { i: +bar.dataset.i, bar, max: this.max }; bar.focus({ preventScroll: true }); move(e); }); el.addEventListener('pointermove', e => { if (on) move(e); });
         const end = () => { if (!on) return; on.bar.classList.remove('on'); on = null; Layout.changed('settings'); }; el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
         el.addEventListener('keydown', e => { const bar = e.target.closest('.bar'), d = { ArrowUp: 1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key]; if (!bar || !d) return; e.preventDefault(); const i = +bar.dataset.i; Layout.settings.arrivalRates[i] = Math.max(0, Math.round(this.count(i)) + d) / this.width(i); this.paint(); clearTimeout(this.kt); this.kt = setTimeout(() => Layout.changed('settings'), 500); });
     },
     paint(max) {
-        const n = this.bins(), c = Array.from({ length: n }, (_, i) => this.count(i)); this.max = max || Math.max(20, ...c) * 1.12; const few = n <= 16, peak = c.indexOf(Math.max(...c)); [...this.r.bars.children].forEach((b, i) => { b.firstChild.style.height = clamp(c[i] / this.max, 0, 1) * 100 + '%'; b.lastChild.style.bottom = `calc(${clamp(c[i] / this.max, 0, 1) * 100}% + 2px)`; setText(b.lastChild, few || i === peak || b.classList.contains('on') ? String(Math.round(c[i])) : ''); b.setAttribute('aria-valuenow', Math.round(c[i])); });
+        const n = this.bins(), c = Array.from({ length: n }, (_, i) => this.count(i)); this.max = max || Math.max(20, ...c) * 1.12; const top = Math.max(...c), peak = c.indexOf(top), room = (this.r.bars.clientWidth || 340) / n, every = Math.ceil((num0(top).length * 6.6 + 5) / room), few = i => n <= 16 && (i - peak) % every === 0; [...this.r.bars.children].forEach((b, i) => { b.firstChild.style.height = clamp(c[i] / this.max, 0, 1) * 100 + '%'; b.lastChild.style.bottom = `calc(${clamp(c[i] / this.max, 0, 1) * 100}% + 2px)`; setText(b.lastChild, [...this.r.bars.children].some(q => q !== b && q.classList.contains('on') && Math.abs(q.dataset.i - i) < every) ? '' : few(i) || i === peak || b.classList.contains('on') ? num0(c[i]) : ''); b.setAttribute('aria-valuenow', Math.round(c[i])); });
     },
-    syncMix() { const m = Layout.settings.dietMix, t = this.mix.reduce((a, q) => a + m[q.d], 0) || 1; for (const q of this.mix) { if (document.activeElement !== q.nb) q.nb.value = +m[q.d].toFixed(1); if (document.activeElement !== q.rg || +q.rg.value !== m[q.d]) q.rg.value = m[q.d]; setText(q.out, Math.round(m[q.d] / t * 100) + '%'); } this.r.mix.replaceChildren(...this.mix.filter(q => m[q.d] > 0).map(q => h('i', { title: DiningEngine.DIET_LABEL[q.d], style: `flex:${m[q.d]};background:${Render.DIET[q.d]}` }))); },
+    syncMix() { const m = Layout.settings.dietMix, n = this.shares(); for (const q of this.mix) { if (document.activeElement !== q.nb) q.nb.value = n[q.d]; if (+q.rg.value !== n[q.d]) q.rg.value = n[q.d]; } this.r.mix.replaceChildren(...this.mix.filter(q => m[q.d] > 0).map(q => h('i', { title: DiningEngine.DIET_LABEL[q.d], style: `flex:${m[q.d]};background:${Render.DIET[q.d]}` }))); },
     sync() {
         const r = this.r, s = Layout.settings, n = this.bins(), o = openMin(), act = document.activeElement; if (!r) return; r.live.hidden = !App.sim || App.sim.time === 0;
         if (r.bars.children.length !== n) r.bars.replaceChildren(...Array.from({ length: n }, (_, i) => h('div.bar', { 'data-i': i, role: 'slider', tabindex: '0', 'aria-valuemin': 0, 'aria-orientation': 'vertical' }, h('i'), h('em'))));
-        [...r.bars.children].forEach((b, i) => b.setAttribute('aria-label', `Students arriving from ${timeText(o + i * s.binMin)}`)); this.paint(); const gap = s.durationMin > 600 ? 120 : s.durationMin > 100 ? 60 : 30, ax = []; for (let m = Math.ceil(o / gap) * gap; m <= o + s.durationMin; m += gap) { const p = (m - o) / s.durationMin * 100; if (p < 94) ax.push(h('span', { style: `left:${p}%${p < 4 ? ';transform:none' : ''}` }, timeText(m).replace(':00', ''))); } r.axis.replaceChildren(...ax);
-        const put = (i, v) => { if (act !== i) i.value = v; }; put(r.total, Math.round(this.total())); put(r.open, String(Math.floor(o / 60)).padStart(2, '0') + ':' + String(o % 60).padStart(2, '0')); put(r.len, s.durationMin); setText(r.closes, `Doors close to new students at ${timeText(o + s.durationMin)}.`);
+        [...r.bars.children].forEach((b, i) => b.setAttribute('aria-label', `Students arriving from ${timeText(o + i * s.binMin)}`)); this.paint(); const wide = this.r.bars.clientWidth || 340, gap = [30, 60, 120, 180, 240, 360].find(g => g / s.durationMin * wide > 50) || 720, ax = []; for (let m = Math.ceil(o / gap) * gap; m <= o + s.durationMin; m += gap) { const p = (m - o) / s.durationMin * 100; if (p < 94) ax.push(h('span', { style: `left:${p}%${p < 4 ? ';transform:none' : ''}` }, timeText(m).replace(':00', ''))); } r.axis.replaceChildren(...ax);
+        const put = (i, v) => { if (act !== i) i.value = v; }; if (this.total() > 0) this.good = { rates: s.arrivalRates.slice(0, n), bin: s.binMin, len: s.durationMin }; put(r.total, Math.round(this.total())); put(r.open, String(Math.floor(o / 60)).padStart(2, '0') + ':' + String(o % 60).padStart(2, '0')); put(r.len, s.durationMin); setText(r.closes, `Doors close to new students at ${timeText(o + s.durationMin)}.`);
         const sizes = [...new Set([5, 10, 15, 20, 30, 60, s.binMin])].filter(v => v <= Math.max(s.durationMin, s.binMin)).sort((a, b) => a - b); if (act !== r.size || r.size.options.length !== sizes.length) r.size.replaceChildren(...sizes.map(v => h('option', { value: v, selected: v === s.binMin }, `${v} minutes`))); r.size.value = s.binMin;
         if (r.nums.children.length !== n || this.nk !== o + '/' + s.binMin) { this.nk = o + '/' + s.binMin; r.nums.replaceChildren(...Array.from({ length: n }, (_, i) => { const inp = h('input', { type: 'number', min: 0, step: 1, id: 'bin' + i, inputmode: 'decimal' }); this.wire(inp, v => { Layout.settings.arrivalRates[i] = v / this.width(i); this.capRates(); }); return h('label', {}, timeText(o + i * s.binMin), inp); })); } [...r.nums.children].forEach((l, i) => put(l.lastChild, +this.count(i).toFixed(1)));
         for (const q of this.inputs) { put(q.i, q.get()); if (q.say) q.say(); } this.syncMix();
@@ -822,7 +758,7 @@ const Menus = {
     sync(force) {
         const k = this.keyOf(); if (!force && k === this.key) return; this.key = k; const act = document.activeElement, id = this.el.contains(act) ? act.id : null, y = $('panes').scrollTop; this.n = 0; this.sum = h('div.legendrow');
         const many = Layout.data.floors.length > 1, list = Layout.data.floors.flatMap(f => f.stations.filter(q => q.kind !== 'dish').map(q => ({ f, q })));
-        this.el.replaceChildren(h('div.block', {}, head('Menus', 'Popular items pull more students. 1 is low, 5 is high.'), h('div.row', {}, h('button.btn', { onclick: () => pickFile('.csv,.tsv,.txt,text/csv,text/plain', (t, n) => Importer.menu(t, n)) }, 'Import menus'), h('button.btn.link', { onclick: () => download('menus.csv', this.csv(), 'text/csv') }, 'Download as a spreadsheet')), h('div', {}, h('h4', { style: 'font-size:13px;margin-bottom:4px' }, 'Food stations each diet can use'), this.sum)), ...list.map(({ f, q }) => this.station(q.id, q, many ? f.name : ''))); this.summary();
+        this.el.replaceChildren(h('div.block', {}, head('Menus', 'Popular items pull more students. 1 is low, 5 is high.'), DataUI.block('menus'), h('div', {}, h('button.btn.link', { onclick: () => download('menus.csv', this.csv(), 'text/csv') }, 'Download these menus')), h('div', {}, h('h4', { style: 'font-size:13px;margin-bottom:4px' }, 'Food stations each diet can use'), this.sum)), ...list.map(({ f, q }) => this.station(q.id, q, many ? f.name : ''))); this.summary();
         if (App.tab === 'menus') $('panes').scrollTop = y; if (id && $(id)) $(id).focus({ preventScroll: true });
     },
     csv() { const q = v => /[",\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; return 'Station,Item,Diet tags,Popularity\r\n' + stationsOf().filter(o => o.kind !== 'dish').flatMap(o => o.menu.map(m => [q(o.name), q(m.name), [m.veg, m.gf && 'gluten-free', m.halal && 'halal'].filter(Boolean).join(' '), m.pop].join())).join('\r\n') + '\r\n'; },
@@ -832,45 +768,9 @@ const Menus = {
             const n = 'm' + this.n++, it = () => cur().menu[i], name = h('input', { type: 'text', id: n + 'a', value: m.name, 'aria-label': `Item at ${st.name}`, maxlength: 80 }); name.addEventListener('change', () => { const v = name.value.trim(); if (!v) { name.value = it().name; return; } it().name = v; done(); });
             const pops = [...new Set([1, 2, 3, 4, 5, m.pop])].sort((a, b) => a - b);
             box.append(h('div.dish', {}, name, h('button.x', { 'aria-label': `Remove ${m.name}`, onclick: () => { const t = it().name; cur().menu.splice(i, 1); Layout.changed('layout'); this.sync(true); App.undoToast(`Removed ${t}.`); } }, icon('x')), h('div.opts', {}, h('select', { id: n + 'b', 'aria-label': `Type of ${m.name}`, onchange: e => { it().veg = e.target.value; done(); } }, ...[['vegan', 'Vegan'], ['vegetarian', 'Vegetarian'], ['meat', 'Meat or fish']].map(([v, t]) => h('option', { value: v, selected: m.veg === v }, t))),
-                h('label.tick', { title: 'Gluten-free' }, h('input', { type: 'checkbox', id: n + 'c', checked: m.gf, 'aria-label': `${m.name} is gluten-free`, onchange: e => { it().gf = e.target.checked; done(); } }), 'GF'), h('label.tick', {}, h('input', { type: 'checkbox', id: n + 'd', checked: m.halal, 'aria-label': `${m.name} is halal`, onchange: e => { it().halal = e.target.checked; done(); } }), 'Halal'), h('select', { id: n + 'e', 'aria-label': `Popularity of ${m.name}`, title: 'Popularity', onchange: e => { it().pop = +e.target.value; done(); } }, ...pops.map(v => h('option', { value: v, selected: v === m.pop }, `Pop. ${v}`))))));
+                h('label.tick', { title: 'Gluten-free' }, h('input', { type: 'checkbox', id: n + 'c', checked: m.gf, 'aria-label': `${m.name} is gluten-free`, onchange: e => { it().gf = e.target.checked; done(); } }), 'Gluten-free'), h('label.tick', {}, h('input', { type: 'checkbox', id: n + 'd', checked: m.halal, 'aria-label': `${m.name} is halal`, onchange: e => { it().halal = e.target.checked; done(); } }), 'Halal'), h('select', { id: n + 'e', 'aria-label': `Popularity of ${m.name}`, title: 'Popularity', onchange: e => { it().pop = +e.target.value; done(); } }, ...pops.map(v => h('option', { value: v, selected: v === m.pop }, `Popularity ${v}`))))));
         });
         box.append(h('div', {}, h('button.btn.small', { onclick: () => { cur().menu.push({ name: 'New item', veg: 'vegetarian', gf: false, halal: false, pop: 1 }); Layout.changed('layout'); this.sync(true); const a = $('menu-' + id).querySelectorAll('input[type=text]'), l = a[a.length - 1]; if (l) { l.focus(); l.select(); } } }, icon('plus'), 'Add item'))); return box;
-    }
-};
-
-// ---------- importing files, always with a look before anything changes ----------
-const Importer = {
-    dialog(title, body, okText, ok) {
-        const d = $('dialog'), btn = h('button.btn.primary', { onclick: () => { if (ok() !== false) d.close(); } }, okText); d.replaceChildren(h('header', {}, h('h2', { id: 'dialogTitle' }, title)), h('div.body', {}, body), h('footer', {}, h('button.btn', { onclick: () => d.close() }, 'Cancel'), btn)); if (!d.open) { if (d.showModal) d.showModal(); else d.setAttribute('open', ''); } return btn;
-    },
-    counts(text, file) {
-        const rows = Csv.rows(text), pick = {}, box = h('div.block'); let plan = null; const btn = this.dialog('Import door counts', box, 'Use these numbers', () => { if (!plan) return false; const s = Layout.settings; Object.assign(s, plan); Setup.capRates(); Layout.changed('settings'); App.undoToast(`Arrivals now follow ${file}.`); });
-        const draw = () => {
-            const c = Csv.counts(rows, pick), s = Layout.settings; plan = null; if (c.error) { box.replaceChildren(h('div.note.gold', {}, c.error), h('p', {}, 'A simple file has two columns, a time and a number of students, like this: 11:15, 42')); btn.disabled = true; return; }
-            const o = openMin(), close = o + s.durationMin, asIs = Csv.bin(c.recs, o, s.durationMin, 1), snap = c.step ? Math.max(5, c.step) : 15, lo = Math.floor(c.first / (c.step >= 5 ? c.step : 15)) * (c.step >= 5 ? c.step : 15), hi = Math.max(lo + snap, c.step ? c.last : Math.floor(c.last / 15 + 1) * 15), out = asIs.outside, need = out > 0.5 || c.first >= close; if (pick.fit == null) pick.fit = need;
-            const start = pick.fit ? lo : o, len = pick.fit ? clamp(Math.ceil((hi - lo) / 5) * 5, 5, 1440) : s.durationMin, size = clamp(Math.round(snap), 1, 120), b = Csv.bin(c.recs, start, len, size), rates = b.bins.map((n, i) => n / (Math.min(len, (i + 1) * size) - i * size)), tot = b.bins.reduce((a, q) => a + q, 0); plan = { binMin: size, arrivalRates: rates, durationMin: len, openTime: `${Math.floor(start / 60) % 24}:${String(Math.round(start % 60)).padStart(2, '0')}` };
-            const sel = (id, label, opts, cur, set) => h('label', { style: 'flex:1 1 160px' }, label, h('select', { id, onchange: e => { set(e.target.value); draw(); $(id) && $(id).focus(); } }, ...opts.map(([v, t]) => h('option', { value: v, selected: String(v) === String(cur) }, t))));
-            const mx = Math.max(1, ...b.bins), kids = [h('p', {}, h('b', {}, `${plural(Math.round(tot), 'student')}, ${timeText(c.first)} to ${timeText(c.last)}. `), c.perRow ? `${file} has one row per student.` : `${file} has a count every ${c.step || '?'} minutes.`, c.days.length > 1 ? ` It covers ${c.days.length} days.` : '')];
-            const ctl = []; if (c.times.length > 1) ctl.push(sel('impT', 'Time column', c.times.map(q => [q.i, q.name]), c.timeCol, v => { pick.time = +v; pick.fit = null; })); if (c.nums.length && (c.ambiguous || pick.count != null)) ctl.push(sel('impC', 'Number of students', [...c.nums.map(q => [q.i, q.name]), [-1, 'One student per row']], c.countCol, v => { pick.count = +v; pick.fit = null; })); if (c.days.length > 1) ctl.push(sel('impD', 'Day', [['average', 'Average day'], ...c.days.map(d => [d, d])], c.day, v => { pick.day = v; pick.fit = null; })); if (ctl.length) kids.push(h('div.row', { style: 'align-items:end' }, ctl));
-            kids.push(h('div', {}, h('div.bars', { style: 'height:120px;cursor:default', role: 'img', 'aria-label': 'Preview of arrivals' }, ...b.bins.map((n, i) => h('div.bar', { title: `${timeText(start + i * size)}: ${Math.round(n)}` }, h('i', { style: `height:${n / mx * 88}%` }), h('em', { style: `bottom:calc(${n / mx * 88}% + 2px)` }, b.bins.length <= 20 ? String(Math.round(n)) : '')))), h('div.axis', {}, h('span', { style: 'left:0;transform:none' }, timeText(start)), h('span', { style: 'left:auto;right:0;transform:none' }, timeText(start + len)))));
-            if (need || pick.fit) kids.push(h('div.note.gold', {}, h('label.switch', { style: 'background:none' }, h('input', { type: 'checkbox', id: 'impFit', checked: pick.fit, onchange: e => { pick.fit = e.target.checked; draw(); $('impFit').focus(); } }), h('span', {}, `Change opening hours to ${timeText(lo)} to ${timeText(hi)}`)), h('p', {}, out > 0.5 ? `${plural(Math.round(out), 'student')} in the file came outside your current hours, ${timeText(o)} to ${timeText(close)}.` : '', !pick.fit && b.outside > 0.5 ? ' They will be left out.' : '')));
-            if (c.guessed) kids.push(h('p.serves', {}, 'The times have no AM or PM, so times after noon were read as afternoon.')); if (c.totals) kids.push(h('p.serves', {}, c.totals === 1 ? 'The totals row was left out, so nobody is counted twice.' : `${c.totals} totals rows were left out, so nobody is counted twice.`)); if (c.bad) kids.push(h('p.serves', {}, `${plural(c.bad, 'row')} skipped because the time or number was unclear (${c.sample}).`)); box.replaceChildren(...kids); btn.disabled = tot < 0.5;
-        }; draw();
-    },
-    menu(text, file) {
-        const m = Csv.menu(Csv.rows(text)), box = h('div.block'), S = stationsOf().filter(q => q.kind !== 'dish'); let mode = 'replace'; if (m.error) { this.dialog('Import menus', h('div.block', {}, h('div.note.gold', {}, m.error), h('p', {}, 'Use four columns: station, item, diet tags, popularity. For example: Grill, Veggie burger, vegan halal, 2')), 'Import', () => false).disabled = true; return; }
-        const all = m.items, opts = k => [...new Set(all.map(i => i[k]).filter(Boolean))], days = opts('day'), meals = opts('meal'), pick = { day: days.length > 1 ? days[0] : '', meal: meals.length > 1 ? meals.find(q => /lunch/i.test(q)) || meals[0] : '' };
-        const chosen = () => all.filter(i => (!pick.day || !i.day || i.day === pick.day) && (!pick.meal || !i.meal || i.meal === pick.meal));
-        const names = [...new Set(all.map(i => i.station))], to = new Map(names.map(n => { const q = Csv.match(n, S); return [n, q ? q.id : '']; })); const btn = this.dialog('Import menus', box, 'Import', () => {
-            const by = new Map(); for (const i of chosen()) { const id = to.get(i.station); if (id) by.set(id, [...(by.get(id) || []), i.item]); } for (const [id, items] of by) { const st = stationsOf().find(q => q.id === id); if (st) st.menu = mode === 'replace' ? clone(items) : [...st.menu.filter(a => !items.some(b => b.name.toLowerCase() === a.name.toLowerCase())), ...clone(items)]; } Layout.changed('layout'); App.undoToast(`Menus updated from ${file}.`);
-        });
-        const draw = () => {
-            const cur = chosen(), here = names.filter(n => cur.some(i => i.station === n)), miss = here.filter(n => !to.get(n)); btn.disabled = miss.length === here.length;
-            const sel = (k, label, list) => list.length > 1 && h('label', { style: 'flex:1 1 160px' }, label, h('select', { id: 'imp-' + k, onchange: e => { pick[k] = e.target.value; draw(); $('imp-' + k).focus(); } }, ...list.map(v => h('option', { value: v, selected: pick[k] === v }, v)), h('option', { value: '', selected: !pick[k] }, 'All of them at once')));
-            box.replaceChildren(h('p', {}, h('b', {}, `${plural(cur.length, 'item')} for ${plural(here.length, 'station')}.`), days.length > 1 ? ` The file covers ${days.length} days. The simulation runs one day at a time, so pick one.` : '', m.bad ? ` ${plural(m.bad, 'row')} skipped because the station or item was missing.` : ''), days.length > 1 || meals.length > 1 ? h('div.row', { style: 'align-items:end' }, sel('day', 'Day', days), sel('meal', 'Meal', meals)) : '', miss.length ? h('div.note.gold', {}, `No station matches ${miss.map(n => `"${n}"`).join(', ')}. Pick one below, or leave it out.`) : '',
-                ...here.map((n, k) => h('div', { style: 'border-top:1px solid var(--line);padding-top:9px' }, h('div.row', { style: 'flex-wrap:nowrap' }, h('b', { style: 'flex:1' }, n), h('select', { id: 'impS' + k, 'aria-label': `Station for ${n}`, style: 'flex:1', onchange: e => { to.set(n, e.target.value); draw(); $('impS' + k).focus(); } }, h('option', { value: '' }, 'Leave out'), ...S.map(q => h('option', { value: q.id, selected: to.get(n) === q.id }, q.name)))), h('p.serves', {}, cur.filter(i => i.station === n).map(i => `${i.item.name} (${[i.item.veg, i.item.gf && 'GF', i.item.halal && 'halal'].filter(Boolean).join(', ')})`).join('; ')))),
-                h('div.choices', { role: 'radiogroup', 'aria-label': 'What to do with the current menus' }, ...[['replace', 'Replace the menus at these stations'], ['add', 'Add to the menus that are there']].map(([v, t]) => h('label', {}, h('input', { type: 'radio', name: 'impMode', checked: mode === v, onchange: () => { mode = v; } }), t))));
-        }; draw();
     }
 };
 

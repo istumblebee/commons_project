@@ -29,6 +29,7 @@ section.ed-sec, .ed-sec > [data-s] { display: grid; grid-template-columns: minma
 .ed-low { align-self: end; padding-bottom: 7px; line-height: 1.3; }
 .ed-red { color: var(--e-bad); font-weight: 600; }
 .ed-warn { background: #fbecc8; border-radius: 8px; padding: 7px 10px; font-size: 13px; line-height: 1.35; }
+.ed-said { background: var(--e-soft); border-radius: 8px; padding: 7px 10px; font-size: 13px; line-height: 1.35; }
 .ed-warns { display: grid; gap: 6px; } .ed-warns:empty { display: none; }
 .ed-card { display: grid; gap: 9px; background: var(--e-cream); border-radius: 9px; padding: 11px 12px; font-size: 13.5px; }
 .ed-card.ed-danger { background: #f8e2db; }

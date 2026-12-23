@@ -13,7 +13,7 @@ const Editor = (() => {
     // =====================================================================
     // Constants and small helpers
     // =====================================================================
-    const GAP_M = 0.62, BODY_M = 0.19, FT = 3.28084;     // spacing in line, body clearance (same as the engine)
+    const GAP_M = 0.62, BODY_M = 0.19;     // spacing in line, body clearance (same as the engine)
     const PINE = '#17493B', INK = '#10231d', PAPER = '#fffdf6', GUIDE = '#c2187a', BAD = '#c62f1d';
     const LISTS = { station: 'stations', table: 'tables', wall: 'walls', entrance: 'entrances', exit: 'exits', restroom: 'restrooms' };
     const SIDE = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] }, OPP = { n: 's', s: 'n', e: 'w', w: 'e' };
@@ -25,20 +25,11 @@ const Editor = (() => {
     const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
     const trim = (v, d) => String(+(+v).toFixed(d));
 
-    const feet = m => { const inch = Math.round(m * FT * 12); return Math.floor(inch / 12) + '′' + (inch % 12 ? ' ' + inch % 12 + '″' : ''); };
-    const lenText = m => trim(m, m < 10 ? 2 : 1) + ' m (' + feet(m) + ')';
-    const sizeText = (w, h) => trim(w, 2) + ' × ' + trim(h, 2) + ' m (' + feet(w) + ' × ' + feet(h) + ')';
-
-    // "3", "3.5 m", "350 cm", "10 ft", "10'6" -> metres. undefined when it makes no sense.
-    function parseLen(text, unit) {
-        const s = String(text).trim().toLowerCase().replace(',', '.').replace(/[′’]/g, "'").replace(/[″”]/g, '"');
-        let m = /^(\d*\.?\d+)\s*(?:'|ft|feet|foot)\s*(?:(\d*\.?\d+)\s*(?:"|in|inches)?)?$/.exec(s);
-        if (m) return (+m[1] + (+m[2] || 0) / 12) / FT;
-        m = /^(\d*\.?\d+)\s*(m|cm|mm|"|in)?\.?$/.exec(s) || /^(\d+)\.$/.exec(s);
-        if (!m) return undefined;
-        const k = { m: 1, cm: 0.01, mm: 0.001, '"': 0.0254, in: 0.0254, ft: 1 / FT }[m[2] || unit || 'm'];
-        return +m[1] * k;
-    }
+    // Feet and inches come first, with the metric length beside them.
+    const feet = m => Layout.feet(m), metric = m => trim(m, m < 10 ? 2 : 1) + ' m', parseLen = (t, unit) => Layout.parseLen(t, unit);
+    const lenText = m => feet(m) + ' (' + metric(m) + ')';
+    const sizeText = (w, h) => feet(w) + ' × ' + feet(h) + ' (' + trim(w, 2) + ' × ' + trim(h, 2) + ' m)';
+    const EITHER = 'You can type 5\'6 or 1.7 m.';
 
     // =====================================================================
     // State
@@ -255,7 +246,7 @@ const Editor = (() => {
         else if (i.hit) out.push('The line runs into ' + i.hit.what + ' after ' + plural(i.room, 'person', 'people') + '. Drag a corner to go around it.');
         if (isWalk(s)) { /* frontOffer() says so, with a button */ }
         else if (i.from > 2.5) out.push('The front of the line is ' + lenText(i.from) + ' away from the counter.');
-        else if (i.from < 0.6 && !(i.hit && i.hit.s === 0)) out.push('The front of the line is very close to the counter. Leave about 1 m so people can step up.');
+        else if (i.from < 0.6 && !(i.hit && i.hit.s === 0)) out.push('The front of the line is very close to the counter. Leave about 3 feet (1 m) so people can step up.');
         for (const q of issues()) if (q.ref === s.id && q.code !== 'queue-blocked' && q.code !== 'walk-line-far' && engineStation(s)) out.push(q.msg);
         return out;
     }
@@ -1207,6 +1198,67 @@ const Editor = (() => {
             if (d.k === 'turn') pill(trim(o.rot || 0, 1) + '°', d.p.x, d.p.y, { dx: 18, ax: 0 });
         }
     }
+    // ---------- names on the plan ----------
+    const LABEL = 11, short = n => n.length > 26 ? n.slice(0, 25).trim() + '…' : n;
+    const textWide = (t, size) => { g.save(); g.font = '600 ' + size + 'px system-ui, -apple-system, "Segoe UI", sans-serif'; const w = g.measureText(t).width; g.restore(); return w; };
+    // Which counters, restrooms and stairs have room for their name next to them, and where.
+    // The others show it when the pointer is over them. All in floor pixels.
+    function namePlaces(f) {
+        const gap = 3 * u, h = (LABEL + 6) * u, list = items(f), out = new Map(), taken = [];
+        const c = canvas(), I = Render.insets || { l: 0, r: 0 }, L = Render.toWorld(I.l || 0, 0).x, R = Render.toWorld((c.clientWidth || 1e5) - (I.r || 0), 0).x;     // a name is never cut off by the edge of the screen
+        for (const { t, o } of list) {
+            if (t === 'wall') continue;     // a name may lie on a wall or a kitchen block
+            const b = bounds(o), pad = t === 'table' ? 0.45 * f.pxPerMeter : 0;
+            taken.push(o.w == null ? { l: b.l - 12 * u, r: b.r + 40 * u, t: b.t - 12 * u, b: b.b + 12 * u } : { l: b.l - pad, r: b.r + pad, t: b.t - pad, b: b.b + pad });
+        }
+        for (const { t, id, o } of list) if (t === 'connector') { // its letter sits at the closed side
+            const N = SIDE[o.side], x = o.x + o.w / 2 - N[0] * o.w / 2, y = o.y + o.h / 2 - N[1] * o.h / 2, block = (x, y, k) => taken.push({ l: x - k, r: x + k, t: y - k, b: y + k });
+            if (conn(id).kind !== 'elevator') { block(x, y, 11 * u); continue; }
+            const H = clamp(f.pxPerMeter / u, 15, 28) * u, X = x - N[0] * (H / 2 + 3 * u), Y = y - N[1] * (H / 2 + 3 * u), d = H / 2 + 9.5 * u; block(X, Y, H / 2 + u); block(X + (N[0] ? 0 : d), Y - (N[0] ? d : 0), 11 * u);     // its sign, with the letter beside it
+        }
+        for (const { t, id, o } of list) {
+            const r = { t, id }; if (!['station', 'restroom', 'connector'].includes(t) || isSel(r)) continue;
+            const b = bounds(o), text = short(nameOf(r)), w = textWide(text, LABEL) + 10, W = w * u, cx = (b.l + b.r) / 2, cy = (b.t + b.b) / 2;
+            const at = { n: [cx - W / 2, b.t - gap - h], s: [cx - W / 2, b.b + gap], w: [b.l - gap - W, cy - h / 2], e: [b.r + gap, cy - h / 2] };
+            // away from where people stand first: behind a counter, at the closed side of a room or a staircase
+            let front = 's'; if (t === 'station') { const q = o.queue[0], x = (q.x - cx) / (b.r - b.l), y = (q.y - cy) / (b.b - b.t); front = Math.abs(x) > Math.abs(y) ? (x > 0 ? 'e' : 'w') : y > 0 ? 's' : 'n'; }
+            else if (o.side && !(o.rot % 360)) front = o.side;
+            for (const k of [OPP[front], ...'snew'.split('').filter(k => k !== front && k !== OPP[front]), front]) {
+                const [x, y] = at[k], q = { l: x, t: y, r: x + W, b: y + h };
+                if (q.l < Math.max(0, L) || q.t < 0 || q.r > Math.min(f.width, R) || q.b > f.height || taken.some(a => hits(a, q))) continue;
+                taken.push(q); out.set(t + id, { ...q, text, x: x + W / 2, y: y + h / 2 }); break;
+            }
+        }
+        return out;
+    }
+    const hits = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+    // A name that something drawn on top would half cover is left out.
+    function clearNames(places, under) {
+        const q = sel.length ? one() : null, over = under ? [under] : [], add = (x, y, w, h) => over.push({ l: x - w * u, r: x + w * u, t: y - h * u, b: y + h * u });
+        if (q) { for (const h of handles()) add(h.x, h.y, 11, 11); if (q.queue) for (const p of [q.queue[0], q.queue[q.queue.length - 1]]) add(p.x, p.y, 60, 30); }
+        for (const [k, p] of places) if (over.some(o => hits(o, p))) places.delete(k);
+    }
+    function drawNames(places) {
+        for (const p of places.values()) {
+            g.save(); g.translate(p.x, p.y); g.scale(u, u); g.font = '600 ' + LABEL + 'px system-ui, -apple-system, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+            const w = g.measureText(p.text).width + 10, h = LABEL + 6; g.fillStyle = 'rgba(255,253,246,0.92)'; g.beginPath(); if (g.roundRect) g.roundRect(-w / 2, -h / 2, w, h, 4); else g.rect(-w / 2, -h / 2, w, h); g.fill();
+            g.fillStyle = INK; g.fillText(p.text, 0, 0.5); g.restore();
+        }
+    }
+    // What the thing under the pointer is called.
+    function hoverText(r) {
+        const o = get(r); if (!o || r.t === 'wall') return '';
+        if (r.t === 'table') return 'Table, ' + plural(DiningEngine.chairSpots({ ...o }, floor().pxPerMeter).length, 'chair');
+        if (r.t === 'connector') { const e = conn(r.id).ends.find(e => e.floor !== floor().id), to = e && Layout.floor(e.floor); return nameOf(r) + (to ? ', to ' + to.name : ''); }
+        return nameOf(r) + (o.closed ? ' (closed)' : '');
+    }
+    function hoverPlace() {
+        const o = get(hover), t = o && hoverText(hover); if (!t) return null;
+        const b = bounds(o), c = canvas(), q = Render.insets || { l: 0, r: 0, t: 0 }, top = Render.toScreen((b.l + b.r) / 2, b.t), half = (textWide(t, 12) + 14) / 2 + 4;
+        const below = top.y - 34 < (q.t || 0), x = clamp(top.x, (q.l || 0) + half, Math.max((q.l || 0) + half, c.clientWidth - (q.r || 0) - half));     // keep it on the screen
+        const X = (b.l + b.r) / 2 + (x - top.x) * u, Y = below ? b.b + 20 * u : b.t - 20 * u;
+        return { text: t, x: X, y: Y, l: X - half * u, r: X + half * u, t: Y - 13 * u, b: Y + 13 * u };
+    }
     function coversSomething(f, x, y, w, h) { // a rectangle on the screen
         const p = Render.toWorld(x, y), q = Render.toWorld(x + w, y + h), cx = (p.x + q.x) / 2, cy = (p.y + q.y) / 2, hw = (q.x - p.x) / 2, hh = (q.y - p.y) / 2;
         const meets = (a, b) => { // does the segment pass through it?
@@ -1221,14 +1273,14 @@ const Editor = (() => {
     }
     function drawScaleBar(f) {
         const c = canvas(); if (!c || !c.clientHeight) return;
-        const per = f.pxPerMeter * scale(), m = [0.5, 1, 2, 5, 10, 20, 50].find(v => v * per >= 60) || 100, q = Render.insets || { l: 12, r: 12, b: 12 };
-        g.save(); g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const wide = Math.max(m * per, g.measureText(m + ' m (' + feet(m) + ')').width), y = c.clientHeight - q.b - 14;
+        const per = f.pxPerMeter * scale(), ft = [1, 2, 5, 10, 20, 50, 100, 200].find(v => v / Layout.FT * per >= 60) || 500, m = ft / Layout.FT, t = ft + ' ft (' + trim(m, 1) + ' m)', q = Render.insets || { l: 12, r: 12, b: 12 };
+        g.save(); g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const wide = Math.max(m * per, g.measureText(t).width), y = c.clientHeight - q.b - 14;
         // on a phone there is little room: go to the other corner, or away, rather than cover something
         const spots = c.clientWidth > 820 || tool === 'measure' ? [q.l + 8] : [q.l + 8, c.clientWidth - q.r - 52 - wide].filter((x, i) => x > 0 && !coversSomething(f, x - 7, y - 21, wide + 14, 32));
         if (!spots.length) { g.restore(); return; }
         const a = Render.toWorld(spots[0], y);
         g.translate(a.x, a.y); g.scale(u, u);
-        g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const t = m + ' m (' + feet(m) + ')', w = Math.max(m * per, g.measureText(t).width);
+        g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const w = Math.max(m * per, g.measureText(t).width);
         g.fillStyle = 'rgba(255,253,246,0.88)'; g.beginPath(); if (g.roundRect) g.roundRect(-7, -21, w + 14, 32, 6); else g.rect(-7, -21, w + 14, 32); g.fill();
         g.strokeStyle = g.fillStyle = INK; g.lineWidth = 2; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, 5); g.lineTo(m * per, 5); g.lineTo(m * per, 0); g.stroke();
         g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillText(t, 0, -6); g.restore();
@@ -1240,7 +1292,9 @@ const Editor = (() => {
         const f = data().floors[i]; if (!f) { g.restore(); return; }
         if (showBelow && i > 0) drawBelow(i);
         sel = sel.filter(r => get(r));
-        if (hover && !drag && !touch && !isSel(hover) && (tool === 'select' || (tool === 'line' && hover.t === 'station' && !poly))) { const o = get(hover); if (o) outline(o, PINE, 1.5, [5, 4], 2); }
+        let over = null; if (hover && !drag && !touch && !isSel(hover) && (tool === 'select' || (tool === 'line' && hover.t === 'station' && !poly))) { over = get(hover); if (over) outline(over, PINE, 1.5, [5, 4], 2); }
+        const places = poly || (drag && drag.moved) ? new Map() : namePlaces(f), tip = over && !places.has(hover.t + hover.id) ? hoverPlace() : null;
+        clearNames(places, tip); drawNames(places);
         const s = one('station');
         for (const r of sel) if (!(poly && poly.k === 'line')) outline(get(r), PINE, 2, null, 2);
         const o = one();
@@ -1250,6 +1304,7 @@ const Editor = (() => {
         drawScaleBar(f);
         if (!(drag && drag.moved)) drawHandles(); else if (drag.k === 'pt' && o) for (const p of ptsOf(sel[0], o) || []) dot(p.x, p.y, 6 * u, PINE, PAPER, 2);
         drawDraft(f);
+        if (tip) pill(tip.text, tip.x, tip.y);
         if (ping) { const t = (performance.now() - ping.t) / 1600; if (t >= 1) ping = null; else { g.globalAlpha = 1 - t; dot(ping.x, ping.y, (12 + 40 * ((t * 2) % 1)) * u, null, GUIDE, 3); g.globalAlpha = 1; redraw(); } }
         g.restore();
     }
@@ -1299,14 +1354,13 @@ const Editor = (() => {
     const wrap = (label, inner, cls) => `<label class="ed-f ${cls || ''}"><span>${esc(label)}</span>${inner}</label>`;
     function textF(id, label, o) { reg(id, { parse: s => s, fmt: v => v, ...o }); return wrap(label, `<input type="text" data-f="${id}" value="${esc(o.get())}" maxlength="80" autocomplete="off" spellcheck="false">`, o.cls); }
     function numF(id, label, o) {
-        const f = { step: 1, dec: 2, min: -Infinity, max: Infinity, fmt: v => v == null ? '' : trim(v, f.dec), parse: s => {
+        const f = { step: 1, dec: 2, min: -Infinity, max: Infinity, fmt: v => v == null ? '' : o.len ? (o.len === 'in' ? trim(v / 0.0254, 1) + '″' : feet(v)) : trim(v, f.dec), parse: s => {
             if (o.empty !== undefined && !String(s).trim()) return o.empty;
-            const v = o.len ? parseLen(s, o.unit) : /^-?\d*[.,]?\d+\.?$/.test(String(s).trim()) ? +String(s).trim().replace(',', '.') : undefined;
-            const n = v !== undefined && o.len && o.unit === 'cm' ? v * 100 : v;
+            const n = o.len ? parseLen(s, o.len) : /^-?\d*[.,]?\d+\.?$/.test(String(s).trim()) ? +String(s).trim().replace(',', '.') : undefined;     // lengths are in metres here, and shown in feet or inches (len: 'ft' or 'in')
             return n === undefined || !isFinite(n) || n < f.min || n > f.max ? undefined : o.whole ? Math.round(n) : n;
         }, ...o };
         reg(id, f);
-        return wrap(label, `<span class="ed-in"><input type="text" inputmode="${f.min < 0 ? 'text' : 'decimal'}" data-f="${id}" value="${esc(f.fmt(o.get()))}" placeholder="${esc(o.ph || '')}" autocomplete="off">${o.unit ? `<i>${esc(o.unit)}</i>` : ''}</span>`, o.cls);
+        return wrap(label, `<span class="ed-in"><input type="text" inputmode="${f.min < 0 || o.len ? 'text' : 'decimal'}" data-f="${id}" value="${esc(f.fmt(o.get()))}" placeholder="${esc(o.ph || '')}" autocomplete="off">${o.unit ? `<i>${esc(o.unit)}</i>` : ''}</span>`, o.cls);
     }
     function pickF(id, label, options, o) { reg(id, { parse: s => s, fmt: v => v, ...o }); return wrap(label, `<select data-f="${id}">${options.map(([v, t]) => `<option value="${esc(v)}"${String(o.get()) === String(v) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`, o.cls); }
     function tickF(id, label, o) { reg(id, { tick: true, ...o }); return `<label class="ed-tick ${o.cls || ''}"><input type="checkbox" data-f="${id}"${o.get() ? ' checked' : ''}><span>${esc(label)}</span></label>`; }
@@ -1317,13 +1371,13 @@ const Editor = (() => {
     const warn = list => list.map(t => `<p class="ed-warn">${esc(t)}</p>`).join('');
 
     function sizeFields(o, r, cap) { // get() again on every use: undo replaces objects
-        const m = () => floor().pxPerMeter, it = () => get(r), lim = { min: 0.05, max: 200, len: true, unit: 'm', step: 0.1 };
+        const m = () => floor().pxPerMeter, it = () => get(r), lim = { min: 0.05, max: 200.1, len: 'ft', step: 3 };
         const set = (w, h) => resizeCentred(it(), w, h);
         let h = '<div class="ed-3">';
-        if (o.shape === 'round') h += numF('w', 'Across', { ...lim, min: 0.3, get: () => it().w / m(), set: v => set(v * m(), v * m()) });
+        if (o.shape === 'round') h += numF('w', 'Across', { ...lim, min: 0.29, get: () => it().w / m(), set: v => set(v * m(), v * m()) });
         else h += numF('w', (cap || ['Width'])[0], { ...lim, get: () => it().w / m(), set: v => set(v * m(), it().h) }) + numF('h', (cap || [0, 'Depth'])[1], { ...lim, get: () => it().h / m(), set: v => set(it().w, v * m()) });
         if (r.t !== 'connector') h += angleField(r);
-        return h + '</div>' + live('ft', () => it().shape === 'round' ? feet(it().w / m()) + ' across' : feet(it().w / m()) + ' × ' + feet(it().h / m()));
+        return h + '</div>' + live('ft', () => (it().shape === 'round' ? trim(it().w / m(), 2) + ' m across. ' : trim(it().w / m(), 2) + ' × ' + trim(it().h / m(), 2) + ' m. ') + EITHER);
     }
     const angleField = r => numF('rot', 'Angle', { unit: '°', step: 15, dec: 1, min: -720, max: 720, get: () => get(r).rot || 0, set: v => turnTo(get(r), copy(get(r)), v) });
 
@@ -1331,14 +1385,15 @@ const Editor = (() => {
         const it = () => get(r);
         const redrawing = poly && poly.k === 'line';
         let h = head('Station') + textF('name', 'Name', { get: () => it().name, set: v => { it().name = v || 'Station'; } });
-        h += '<div class="ed-2">' + pickF('kind', 'Serves', [['food', 'Food'], ['drinks', 'Drinks'], ['dessert', 'Dessert'], ['dish', 'Dish return']], { get: () => it().kind, set: v => { it().kind = v; if (v === 'dish') it().style = 'counter'; }, again: true })
+        h += '<div class="ed-2">' + pickF('kind', 'Serves', [['food', 'Food'], ['drinks', 'Drinks'], ['dessert', 'Dessert'], ['dish', 'Dish return']], { get: () => it().kind, set: v => { it().kind = v; if (v === 'dish') switchStyle(it(), 'counter'); }, again: true })
             + colorF('color', 'Color', { get: () => it().color, set: v => { it().color = v; } }) + '</div>';
         h += tickF('open', 'Open', { get: () => !it().closed, set: v => { it().closed = !v; } });
         const walk = isWalk(s);
         if (s.kind !== 'dish') h += '<h4>How people are served</h4>' + seg('style', [['counter', 'At the counter'], ['walkalong', 'They walk along it']], s.style)
             + (walk ? '<p class="ed-note">Like a salad bar: people start at one end, serve themselves along the counter and leave at the other end.</p>'
                 + '<div class="ed-f"><span>They start at</span>' + seg('startend', [['auto', 'Nearest the line'], ['left', 'Left end'], ['right', 'Right end']], s.startEnd) + '</div>'
-                + '<p class="ed-note">Left and right as you see them when you face the counter. ' + (touch ? 'Tap' : 'Click') + ' an arrow on the plan to swap.</p>' : '');
+                + '<p class="ed-note">Left and right as you see them when you face the counter. ' + (touch ? 'Tap' : 'Click') + ' an arrow on the plan to swap.</p>' : '')
+            + live('swap', () => swap && swap.id === r.id && swap.key === serving(it()) ? '<p class="ed-said" role="status">' + swap.text + '</p>' : '', 'ed-warns');
         h += '<h4>Line</h4>' + live('room', () => { const i = lineInfo(it(), floor()), W = engineStation(it()), more = W && W.reachable ? Math.floor(W.line.maxS / GAP_M) + 1 - i.room : 0;
             return 'Room for <b>' + plural(i.room, 'person', 'people') + '</b> along the line you drew.' + (more > 0 ? ' If it gets longer it follows the pale dots.' : ''); }, 'ed-text')
             + live('lwarn', () => warn(lineWarnings(it(), floor())), 'ed-warns') + (walk ? live('lfront', () => frontOffer(it(), floor()), 'ed-warns') : '');
@@ -1367,12 +1422,19 @@ const Editor = (() => {
         return redrawing ? '' : h;
     }
     const autoName = n => /^((Men|Women)['’]s restroom|Restroom)( \d+)?$/.test(n);
+    let swap = null;      // what the last change of style did to the numbers: {id, key, text}
+    const serving = s => [s.style, s.servers, s.serviceMean, s.serviceSd].join();
+    const round10 = n => n < 60 ? Math.round(n) : Math.round(n / 10) * 10;
+    function switchStyle(s, style) {
+        if (s.style === style) return;
+        const f = floor(), q = Layout.setStyle(f, s, style, isWalk(s) ? walkFlow(s, f).hour : 0), a = round10(q.before), b = round10(q.after);
+        const now = style === 'walkalong' ? s.serviceMean + ' seconds from end to end' : plural(s.servers, 'server') + ', ' + s.serviceMean + ' seconds per person';
+        swap = { id: s.id, key: serving(s), text: (q.back ? 'Your earlier numbers are back: ' : 'Service is now ') + now + '. That is about <b>' + b + ' people per hour</b>' + (Math.abs(a - b) <= Math.max(5, a * 0.1) ? ', about the same as before.' : ' instead of ' + a + '.') + (q.back ? '' : ' Switch back to get the old numbers again.') };
+    }
     // How many people fit along the counter, and how many get through in an hour (the engine's own estimate).
     function walkFlow(s, f) {
         const W = engineStation(s), L = W && W.track ? W.track.L : Math.max(0, walkOf(s, f).len - 0.5), room = W && W.track ? W.spots.length : Math.floor(L / 0.6 + 1e-6) + 1;
-        let hour = room * 3600 / Math.max(1, s.serviceMean) * 0.6;
-        try { hour = 3600 / DiningEngine.Sim.prototype.paceOf.call(null, { track: { L, x: 0, y: 0 }, front: { x: Math.min(3, frontGap(s, f)), y: 0 }, src: s }).every; } catch (e) { /* no estimate from the engine */ }
-        return { room, hour: hour < 60 ? Math.round(hour) : Math.round(hour / 10) * 10 };
+        return { room, hour: round10(Layout.perHour(f, s, L)) };
     }
     function restroomPanel(o, r) {
         const it = () => get(r), turned = Math.round((o.rot || 0) / 90), as = (v, k) => 'nesw'['nesw'.indexOf(v) + (k & 3) & 3];     // sides are named as they look on the plan
@@ -1405,13 +1467,13 @@ const Editor = (() => {
             const up = data().floors[floorNo() + 1];
             h += `<div class="ed-card"><p>The plan shows a staircase here. It is blocked off for now.</p>${up ? btn('stairwall', 'Make it working stairs', { icon: 'stairs', cls: 'ed-main' }) : btn('addfloor', 'Add a floor above', { icon: 'plus', cls: 'ed-main' })}</div>`;
         }
-        if (w.pts) return h + '<div class="ed-2">' + numF('thick', 'Thickness', { unit: 'cm', len: true, min: 2, max: 500, step: 5, dec: 0, get: () => it().thick / m() * 100, set: v => { it().thick = v / 100 * m(); } })
+        if (w.pts) return h + '<div class="ed-2">' + numF('thick', 'Thickness', { len: 'in', min: 0.02, max: 5, step: 1, get: () => it().thick / m(), set: v => { it().thick = v * m(); } })
             + live('wlen', () => 'Total length<br><b>' + lenText(lineLen(it().pts) / m()) + '</b>', 'ed-text ed-low') + '</div><p class="ed-note">Drag a corner to move it. ' + (touch ? 'Tap' : 'Click') + ' + to add one. ' + (touch ? 'Hold' : 'Right-click') + ' a corner to remove it.</p>';
         const thin = w.w < w.h ? 'w' : 'h', long = thin === 'w' ? 'h' : 'w';     // fixed now, so typing cannot swap them
         const set = (k, v) => { const o = it(), n = { w: o.w, h: o.h, [k]: v }; resizeCentred(o, n.w, n.h); };
-        return h + '<div class="ed-3">' + numF('long', 'Length', { unit: 'm', len: true, min: 0.05, max: 300, step: 0.1, get: () => it()[long] / m(), set: v => set(long, v * m()) })
-            + numF('thin', 'Thickness', { unit: 'cm', len: true, min: 2, max: 30000, step: 5, dec: 0, get: () => it()[thin] / m() * 100, set: v => set(thin, v / 100 * m()) }) + angleField(r) + '</div>'
-            + live('ft', () => feet(it()[long] / m()) + ' × ' + feet(it()[thin] / m()));
+        return h + '<div class="ed-3">' + numF('long', 'Length', { len: 'ft', min: 0.05, max: 300.1, step: 3, get: () => it()[long] / m(), set: v => set(long, v * m()) })
+            + numF('thin', 'Thickness', { len: w[thin] / m() < 0.6 ? 'in' : 'ft', min: 0.02, max: 300.1, step: w[thin] / m() < 0.6 ? 1 : 3, get: () => it()[thin] / m(), set: v => set(thin, v * m()) }) + angleField(r) + '</div>'
+            + live('ft', () => trim(it()[long] / m(), 2) + ' × ' + trim(it()[thin] / m(), 2) + ' m. ' + EITHER);
     }
     function doorPanel(e, r) {
         const it = () => get(r), all = () => data().floors.flatMap(f => f.entrances);
@@ -1426,7 +1488,7 @@ const Editor = (() => {
         return head(lift ? 'Elevator' : 'Stairs') + textF('name', 'Name', { get: () => it().name, set: v => { it().name = v || (lift ? 'Elevator' : 'Stairs'); } })
             + `<div class="ed-card"><p>Connects <b>${esc(here0.name)}</b> with <b>${esc(o.name)}</b>.</p>${btn('otherend', 'Go to the other end', { cls: 'ed-main' })}</div>`
             + live('cwarn', () => warn(issues().filter(q => q.ref === r.id).map(q => q.msg + (q.floor != null && q.floor !== floorNo() && data().floors[q.floor] ? ' (on ' + data().floors[q.floor].name + ')' : ''))), 'ed-warns')
-            + '<h4>Open side on this floor</h4><p class="ed-note">Where people step on and off. Leave about 1 m of clear floor in front.</p>' + seg('cside', [...'nesw'].map(s => [s, SIDE_NAME[s]]), e.side)
+            + '<h4>Open side on this floor</h4><p class="ed-note">Where people step on and off. Leave about 3 feet (1 m) of clear floor in front.</p>' + seg('cside', [...'nesw'].map(s => [s, SIDE_NAME[s]]), e.side)
             + '<h4>How it runs</h4><div class="ed-2">' + pickF('dir', 'Direction', [['both', 'Both ways'], ['up', 'Up only'], ['down', 'Down only']], { get: () => it().dir, set: v => { it().dir = v; } })
             + numF('travel', 'Travel time', { unit: 'sec', min: 0, max: 600, empty: 0, ph: 'Auto', dec: 0, fmt: v => v ? trim(v, 0) : '', get: () => it().travelSec, set: v => { it().travelSec = v; } })
             + (lift ? numF('cap', 'People per trip', { whole: true, min: 1, max: 40, get: () => it().capacity, set: v => { it().capacity = v; } }) : '') + '</div>'
@@ -1468,7 +1530,7 @@ const Editor = (() => {
         return '';
     }
     function polyPanel() {
-        if (poly.k === 'line') { const s = get({ t: 'station', id: poly.id }), n = poly.pts.length; return `<div class="ed-card"><h3>Line for ${esc(s ? s.name : '')}</h3><p>${say(n ? 'Now click each corner, working back from the front. Double-click or press Enter to finish.' : s && isWalk(s) ? 'Click where the first person stands, about 1 m from ' + (s.startEnd === 'auto' ? 'the end of the counter' : 'the ' + s.startEnd + ' end of the counter,') + ' where people should start.' : 'Click where the first person stands, about 1 m in front of the counter.')}</p>`
+        if (poly.k === 'line') { const s = get({ t: 'station', id: poly.id }), n = poly.pts.length; return `<div class="ed-card"><h3>Line for ${esc(s ? s.name : '')}</h3><p>${say(n ? 'Now click each corner, working back from the front. Double-click or press Enter to finish.' : s && isWalk(s) ? 'Click where the first person stands, about 3 feet (1 m) from ' + (s.startEnd === 'auto' ? 'the end of the counter' : 'the ' + s.startEnd + ' end of the counter,') + ' where people should start.' : 'Click where the first person stands, about 3 feet (1 m) in front of the counter.')}</p>`
             + (n > 0 ? live('proom', () => { const q = get({ t: 'station', id: poly && poly.id }); if (!q) return ''; const i = lineInfo(q, floor()); return 'Room for <b>' + plural(i.room, 'person', 'people') + '</b> so far.' + (i.hit ? ` <span class="ed-red">It runs into ${esc(i.hit.what)}.</span>` : ''); }, 'ed-text') : '')
             + `<div class="ed-row">${btn('finish', 'Finish', { cls: 'ed-main', off: n < 2 })}${btn('back', 'Undo last point', { off: !n })}${btn('close', 'Cancel')}</div></div>`; }
         return `<div class="ed-card"><h3>Drawing a wall</h3><p>${say('Click each corner. Click the first point again to close the shape. Hold Shift for straight and diagonal lines.')}</p><div class="ed-row">${btn('finish', 'Finish', { cls: 'ed-main', off: poly.pts.length < 2 })}${btn('back', 'Undo last point')}${btn('close', 'Cancel')}</div></div>`;
@@ -1522,8 +1584,9 @@ const Editor = (() => {
             if (F.image.src) h += '<div class="ed-2">' + tickF('fl.vis', 'Show it', { get: () => f().image.visible, set: v => { f().image.visible = v; } }) + slideF('fl.op', 'Strength', { get: () => f().image.opacity, set: v => { f().image.opacity = v; } }) + '</div>';
             h += '<h4>Scale and size</h4>' + live('f.size', () => 'This floor is <b>' + esc(sizeText(f().width / f().pxPerMeter, f().height / f().pxPerMeter)) + '</b>.', 'ed-text');
             h += '<div class="ed-row">' + btn('tool', 'Measure to set the scale', { v: 'measure', icon: 'measure' }) + '</div>';
-            if (!F.image.src) h += '<div class="ed-2">' + numF('fl.w', 'Width', { unit: 'm', len: true, min: 3, max: 400, dec: 1, get: () => f().width / f().pxPerMeter, set: v => growRoom(f(), v * f().pxPerMeter, f().height) }) + numF('fl.h', 'Depth', { unit: 'm', len: true, min: 3, max: 400, dec: 1, get: () => f().height / f().pxPerMeter, set: v => growRoom(f(), f().width, v * f().pxPerMeter) }) + '</div>';
-            h += numF('fl.ppm', 'Plan pixels per meter', { min: Layout.minScale(F.width, F.height), why: () => 'Use a number from ' + trim(Layout.minScale(f().width, f().height), 2) + ' to 500. A smaller one would make this floor bigger than any building.', max: 500, dec: 2, get: () => f().pxPerMeter, set: v => { f().pxPerMeter = v; }, cls: 'ed-side' });
+            if (!F.image.src) h += '<div class="ed-2">' + numF('fl.w', 'Width', { len: 'ft', min: 2.99, max: 400.1, step: 12, get: () => f().width / f().pxPerMeter, set: v => growRoom(f(), v * f().pxPerMeter, f().height) }) + numF('fl.h', 'Depth', { len: 'ft', min: 2.99, max: 400.1, step: 12, get: () => f().height / f().pxPerMeter, set: v => growRoom(f(), f().width, v * f().pxPerMeter) }) + '</div>';
+            if (F.image.src) h += numF('fl.real', 'Real width of the whole picture', { len: 'ft', min: F.width / 500, max: F.width / Layout.minScale(F.width, F.height) * 1.0001, step: 12, why: () => 'Type a width from ' + feet(f().width / 500) + ' to ' + lenText(f().width / Layout.minScale(f().width, f().height)) + '.', get: () => f().width / f().pxPerMeter, set: v => { f().pxPerMeter = Math.max(Layout.minScale(f().width, f().height), f().width / v); } });
+            h += '<p class="ed-note">' + EITHER + '</p>';
             h += '<h4>Floors</h4>' + btn('addfloor', 'Add a floor', { icon: 'plus' });
             if (n > 1) h += '<div class="ed-row">' + btn('floormove', 'Move up', { v: 1, off: i === n - 1 }) + btn('floormove', 'Move down', { v: -1, off: i === 0 }) + '</div>'
                 + (confirmDelete ? `<div class="ed-card ed-danger"><p>Delete ${esc(F.name)} and everything on it, including its stairs?</p><div class="ed-row">${btn('floordelyes', 'Delete floor', { cls: 'ed-red-btn' })}${btn('floordelno', 'Keep it')}</div></div>` : btn('floordel', 'Delete this floor', { icon: 'trash' }));
@@ -1589,7 +1652,8 @@ const Editor = (() => {
         else if (ev.key === 'Enter') { if (n.dataset.f === 'scale.len') act('setscale'); else if (n.dataset.f === 'af.name') { act('makefloor'); } else n.blur(); ev.preventDefault(); }
         else if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && f.step && !f.tick && n.type === 'text') {
             const c = f.parse(n.value), by = (ev.key === 'ArrowUp' ? 1 : -1) * f.step * (ev.shiftKey ? 10 : 1); if (c === undefined) return;
-            const v = clamp(+((c || 0) + by).toFixed(4), f.min, f.max); n.value = trim(v, f.dec); n.dispatchEvent(new Event('input', { bubbles: true })); ev.preventDefault();
+            if (f.len) n.value = f.fmt(clamp(Math.round(c / 0.0254 + by) * 0.0254, Math.max(0.0254, f.min), f.max));     // steps of whole inches
+            else n.value = trim(clamp(+((c || 0) + by).toFixed(4), f.min, f.max), f.dec); n.dispatchEvent(new Event('input', { bubbles: true })); ev.preventDefault();
         }
     }
 
@@ -1620,7 +1684,7 @@ const Editor = (() => {
                 const w = walkOf(o, f), side = v === 'side' ? OPP[w.side] : w.side;
                 o.queue = Layout.walkLine(f, o, side, v === 'side' && o.startEnd === 'auto' ? { left: 'right', right: 'left' }[w.end] : w.end, v === 'side' ? 0 : +v); selPt = -1; commit(); renderMain(); break;
             }
-            case 'style': if (o.style !== v) { o.style = v; selPt = -1; commit(); renderMain(); } break;
+            case 'style': if (o.style !== v) { switchStyle(o, v); selPt = -1; commit(); renderMain(); } break;
             case 'startend': if (v === 'auto') { o.startEnd = 'auto'; commit(); renderMain(); } else flipWalk(v); break;
             case 'tofront': o.queue[0] = clampPt(walkOf(o, f).front, f); selPt = -1; commit(); renderMain(); break;
             case 'wckind': if (o.kind !== v) { if (autoName(o.name)) { o.name = ''; o.name = Layout.restroomName(v); } o.kind = v; commit(); renderMain(); } break;

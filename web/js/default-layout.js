@@ -184,11 +184,12 @@ const DefaultLayouts = (() => {
         T(1473.5, 269, SMALL, 34, 0, 2, 'ew');
         T(1576.5, 240, 48, 48, 45, 4, 'nesw', 'round');
 
-        // Double row of two-tops along the slanted wall north of the centre room.
+        // Double row of two-tops along the slanted wall north of the centre room. The last two
+        // of the lower row are moved up 0.2 and 0.4 m so that people can walk past them.
         for (const [x, y] of [[1205.4, 604.5], [1318.5, 621.2], [1429.4, 638.1], [1540.2, 651.1], [1649.5, 666],
             [1761.5, 683.8], [1873.7, 698.5], [1985.4, 711.7], [2101.1, 729.9],
             [1198.3, 660.3], [1311.3, 677.2], [1422.3, 693.9], [1533, 707.1], [1642.2, 722],
-            [1754, 739.8], [1866.6, 754.3], [1978.3, 767.7], [2095.7, 782],
+            [1754, 739.8], [1866.6, 754.3], [1978.3, 757.7], [2095.7, 762],
             [2305.7, 763.5]]) T(x, y, SMALL, SMALL, 7.7, 2, 'ew');
 
         // Centre room: booths down the left wall and along the bottom wall.
@@ -247,9 +248,9 @@ const DefaultLayouts = (() => {
                     dish('Build-Your-Own Salad', 'vegan', true, true, 3),
                     dish('Grilled Chicken Topper', 'meat', true, true, 1)
                 ], { style: 'walkalong', startEnd: 'left' }),
-            // True Balance: the line turns into the dead-end corner beside the salad bar.
+            // True Balance: the line runs north up the aisle, clear of the salad bar's west end.
             station('truebalance', 'True Balance', '#9b59f0', 'food', [1326, 1880, 47, 58], 1, 50, 15,
-                P(1424, 1908, 1400, 1960, 1400, 2030, 1350, 2030), [
+                P(1424, 1893, 1400, 1860, 1398, 1640), [
                     dish('Allergen-Free Plate', 'vegan', true, true, 2)
                 ]),
             station('drinks-south', 'Drinks South', '#f4e93c', 'drinks', [830, 1575, 278, 55], 3, 18, 6,
@@ -274,8 +275,8 @@ const DefaultLayouts = (() => {
                 { id: 'wc-women', name: "Women's restroom", kind: 'women', x: 978, y: 1664, w: 140, h: 304, rot: 0, side: 's', doorAt: 0.17, stalls: 5, meanSec: 170 }
             ],
             // Just inside the pink doors, 1.6 m apart so that the two streams separate.
-            entrances: [{ id: 'en-main', name: 'Student Center Entrance', x: 2505, y: 1456, weight: 2 }],
-            exits: [{ id: 'ex-main', name: 'Student Center Exit', x: 2505, y: 1536 }]
+            entrances: [{ id: 'en-main', name: 'LBC Entrance', x: 2505, y: 1456, weight: 2 }],
+            exits: [{ id: 'ex-main', name: 'LBC Exit', x: 2505, y: 1536 }]
         };
     }
 
@@ -360,12 +361,12 @@ const DefaultLayouts = (() => {
 
         const stations = [
             // Garden is an island people walk along: salad on the hall side, fruit on the west.
-            station('garden', 'Garden (salad)', '#39d5e8', 'food', [1528, 1624, 287, 56], 1, 90, 25,
+            station('garden', 'Garden Salad Bar', '#39d5e8', 'food', [1528, 1624, 287, 56], 1, 90, 25,
                 P(1500, 1570, 1500, 1500, 1660, 1500), [
                     dish('Build-Your-Own Salad', 'vegan', true, true, 3),
                     dish('Avocado Toast', 'vegan', false, true, 2)
                 ], { style: 'walkalong', startEnd: 'right' }),
-            station('fruit', 'Garden (fruit & yogurt)', '#7fe0a0', 'dessert', [1528, 1680, 50, 150], 2, 25, 8,
+            station('fruit', 'Fruit & Yogurt', '#7fe0a0', 'dessert', [1528, 1680, 50, 150], 2, 25, 8,
                 P(1482, 1790, 1482, 1690), [
                     dish('Fresh Fruit', 'vegan', true, true, 3),
                     dish('Yogurt & Berries', 'vegetarian', true, true, 1)
@@ -376,8 +377,8 @@ const DefaultLayouts = (() => {
                     dish('Grilled Chicken', 'meat', true, true, 2),
                     dish('Black Bean Burger', 'vegan', false, true, 1)
                 ]),
-            station('simmered', 'Simmered (soup)', '#ff8a5c', 'food', [1715, 2072, 240, 50], 2, 30, 10,
-                P(1740, 2016, 1925, 2016), [
+            station('simmered', 'Simmered', '#ff8a5c', 'food', [1715, 2072, 240, 50], 2, 30, 10,
+                P(1740, 2016, 1885, 2016), [
                     dish('Gumbo', 'meat', false, false, 2),
                     dish('Vegetable Soup', 'vegan', true, true, 1)
                 ]),
@@ -386,30 +387,30 @@ const DefaultLayouts = (() => {
                     dish('Roast Turkey Plate', 'meat', true, false, 2),
                     dish('Halal Roast Chicken', 'meat', true, true, 2)
                 ]),
-            station('crafted', 'Crafted (sandwiches)', '#9ccc3c', 'food', [1335, 1632, 50, 348], 2, 60, 18,
+            station('crafted', 'Crafted', '#9ccc3c', 'food', [1335, 1632, 50, 348], 2, 60, 18,
                 P(1440, 1890, 1440, 1640), [
                     dish('Turkey Club', 'meat', false, false, 3),
                     dish('Caprese Sandwich', 'vegetarian', false, true, 1),
                     dish('Hummus Wrap', 'vegan', false, true, 1)
                 ]),
             station('hearth', 'Hearth', '#ff5ad5', 'food', [1165, 1624, 165, 50], 2, 50, 15,
-                P(1190, 1568, 1350, 1568, 1350, 1488, 1120, 1488), [
+                P(1345, 1572, 1345, 1420), [
                     dish('Red Beans & Rice', 'vegan', true, true, 2),
                     dish('Fried Chicken', 'meat', false, false, 3)
                 ]),
             station('drinks-1', 'Drinks', '#f4e93c', 'drinks', [765, 2105, 43, 290], 4, 18, 6,
                 P(710, 2130, 710, 1900), drinksMenu()),
-            station('dish-1', 'Dish Return (first floor)', '#ff9d2e', 'dish', [990, 1624, 104, 40], 2, 8, 3,
+            station('dish-1', 'Dish Return', '#ff9d2e', 'dish', [990, 1624, 104, 40], 2, 8, 3,
                 P(1010, 1568, 850, 1568), [])
         ];
 
         return {
-            id: 'fl-first', name: 'First floor (estimate)', width: W, height: H, pxPerMeter: PX_PER_M,
+            id: 'fl-first', name: 'First floor (est.)', width: W, height: H, pxPerMeter: PX_PER_M,
             image: { src: '', opacity: 0.85, visible: true },
             walls, stations, tables,
             restrooms: [
-                { id: 'wc-men-1', name: "Men's restroom (guess)", kind: 'men', x: 791, y: 2506, w: 168, h: 88, rot: 0, side: 'n', doorAt: 0.5, stalls: 5, meanSec: 120 },
-                { id: 'wc-women-1', name: "Women's restroom (guess)", kind: 'women', x: 969, y: 2506, w: 168, h: 88, rot: 0, side: 'n', doorAt: 0.5, stalls: 5, meanSec: 170 }
+                { id: 'wc-men-1', name: "Men's restroom", kind: 'men', x: 791, y: 2506, w: 168, h: 88, rot: 0, side: 'n', doorAt: 0.5, stalls: 5, meanSec: 120 },
+                { id: 'wc-women-1', name: "Women's restroom", kind: 'women', x: 969, y: 2506, w: 168, h: 88, rot: 0, side: 'n', doorAt: 0.5, stalls: 5, meanSec: 170 }
             ],
             entrances: [{ id: 'en-court', name: 'Courtyard Entrance', x: 2505, y: 500, weight: 3 }],
             exits: [{ id: 'ex-court', name: 'Courtyard Exit', x: 2505, y: 590 }]

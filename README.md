@@ -16,8 +16,10 @@ There is nothing to install.
 3. **Click a student** to see what they are doing and thinking, or follow them around.
    **Click a station** to add a server or close it while the hall is running.
 4. **Setup** holds the arrival chart, diets and behaviour. **Menus** holds what each
-   station serves. Both can be imported from a spreadsheet saved as CSV.
+   station serves. **Import your data** loads both from your own files.
 5. **Edit layout** changes the hall itself.
+
+Both floors are on screen together. Pick one floor at the top left to look closer.
 
 Work is remembered in your browser. **File > Save file** makes a copy you can share.
 
@@ -27,6 +29,10 @@ Work is remembered in your browser. **File > Save file** makes a copy you can sh
 - **Lines**: select a station and use *Redraw line*. Click from the front of the line
   backwards, round as many corners as you like. If the line gets longer than you drew,
   it finds sensible floor to continue on.
+- **Salad bars**: a station can be *walk-along*. Students join at one end, move along it
+  picking what they want, and leave at the other end.
+- **Restrooms**: draw one, set its door and how many fit. Some students go during a visit,
+  and wait outside when it is full.
 - **More floors**: *Add floor* makes a second (or third) floor. Join floors with stairs or
   an elevator, or use the stairs already drawn on the plan. Students choose seats and
   stations on every floor by how far the walk is and how busy the stairs are.
@@ -34,21 +40,37 @@ Work is remembered in your browser. **File > Save file** makes a copy you can sh
 
 ## Real data
 
-| What | File |
+*Import your data* (in Setup and in Menus) reads Excel (`.xlsx`) and CSV files, several at
+once, with many days in a file. It shows what it understood before anything changes.
+
+| What | Works with |
 |---|---|
-| Arrivals | time and count per row (`11:15, 42`), or one row per card swipe |
-| Menus | station, item, diet tags, popularity (download the current menus for a template) |
+| Attendance | one row per card swipe, one row per time slot, or a grid of times and days. A door or register column can be matched to each entrance |
+| Menus | date, meal, station, item, and optionally diet labels and portions served |
+
+Then pick a date and meal, a typical day or the busiest day, and simulate it. Files are read
+in your browser and never uploaded. Names and card numbers are thrown away while reading.
+Only counts per five minutes and menus are kept, in that browser.
+
+## The two floors
+
+The **second floor** is traced from `assets/floorplan.png` at an estimated scale.
+
+The **first floor is a reconstruction**, because we do not have its full plan. Counters,
+kitchens, the dish return and the drinks wall are placed from the
+[kitchen drawing published in Foodservice Equipment Reports](https://www.fermag.com/articles/9574-kitchen-design-the-commons-at-tulane-university/).
+The entrance, the big staircase and the kinds of tables follow the
+[architects' photos](https://www.weissmanfredi.com/projects/811-tulane-university-commons).
+Guesses: which counters are Hearth, Crafted and Carved, the restrooms, the way to the
+elevator, exact table positions, and how many people use each entrance. Station names on
+that floor date from 2019. The comments in `web/js/default-layout.js` list this in detail.
 
 ## What the numbers do and do not mean
 
-The walking, lines and seating follow simple rules about how people behave. The hall was
-traced from the plan image at an estimated scale. Service times, menus, diets and arrivals
+The walking, lines and seating follow simple rules about how people behave. Service times, menus, diets and arrivals
 start as **guesses**. Until you replace them with real figures, use the results to compare
 one option with another, not to predict actual waits. Timing 20 or so people at each
 counter with a phone makes the biggest difference.
-
-The *two-floor sample* has a made-up upstairs. It shows how floors work and is not a plan
-of the building.
 
 ## For developers
 

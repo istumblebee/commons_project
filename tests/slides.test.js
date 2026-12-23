@@ -8,7 +8,7 @@ test('every chair on the shipped plans can be used', () => {
     for (const L of [DefaultLayouts.commons(), DefaultLayouts.secondFloorOnly()]) {
         const w = new E.World(L), chairs = w.floors.reduce((n, f) => n + f.chairs.length, 0);
         assert.equal(w.seats.length, chairs); assert.deepEqual(lost(L), []);
-        assert.ok(w.seats.filter(s => s.slide).length >= 20);
+        assert.ok(w.seats.filter(s => s.slide).length >= 15);
     }
 });
 

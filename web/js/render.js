@@ -617,7 +617,7 @@ const Render = {
     // Someone took the stairs or the elevator to another floor. When both floors are on screen they
     // glide across the gap, so the eye can follow them instead of seeing one vanish and one appear.
     HOP: 520,
-    hop(a, x, y, floor) { const o = this._hops.get(a.id), t = performance.now(); if (this.reduced || !this.all() || (o && t - o.t < this.HOP)) return; this._hops.set(a.id, { t, x, y, floor }); },
+    hop(a, x, y, floor) { const o = this._hops.get(a.id), t = performance.now(); if (this.reduced || this.speed >= 60 || !this.all() || (o && t - o.t < this.HOP)) return; this._hops.set(a.id, { t, x, y, floor }); },
     _hopAt(a) { const o = this._hops.get(a.id); if (!o) return null; const t = (performance.now() - o.t) / this.HOP; if (t >= 1 || !this.all()) { this._hops.delete(a.id); return null; } return { o, k: t * t * (3 - 2 * t) }; },
     // where an agent is drawn, in CSS px, blending between two simulation steps
     agentScreen(a, s) {
@@ -650,7 +650,7 @@ const Render = {
             x.fillStyle = this.STATUS.bad; x.fillRect(bx - 1, by - q * 0.55, 2, q * 0.62); x.fillRect(bx - 1, by + q * 0.28, 2, 2);
         }
         if (late.length) { // on the way between two floors
-            x.lineCap = 'round'; x.strokeStyle = 'rgba(255,253,246,.75)'; x.lineWidth = Math.max(2, r * 0.6); for (const [, p] of late) { const k = Math.max(0, p.hop - 0.35) / (p.hop || 1); x.beginPath(); x.moveTo(p.x0 + (p.x - p.x0) * k, p.y0 + (p.y - p.y0) * k); x.lineTo(p.x, p.y); x.stroke(); }
+            x.lineCap = 'round'; x.strokeStyle = `rgba(255,253,246,${this.speed >= 20 ? 0.2 : 0.75})`; x.lineWidth = Math.max(2, r * 0.6); for (const [, p] of late) { const k = Math.max(0, p.hop - 0.35) / (p.hop || 1); x.beginPath(); x.moveTo(p.x0 + (p.x - p.x0) * k, p.y0 + (p.y - p.y0) * k); x.lineTo(p.x, p.y); x.stroke(); }
             for (const [a, p] of late) put(a, p); x.setTransform(D, 0, 0, D, 0, 0);
         }
         return late.length > 0;
@@ -705,12 +705,12 @@ const Render = {
         const S = this._signs, key = [this.all(), this.floor, this.W, this.H, JSON.stringify(this.area)].join(); if (!S || S.sim !== s.sim || (settled && (S.s !== this.cam.s || S.key !== key))) this._placeSigns(x, s.sim, key);
     },
     _placeSigns(x, sim, key) {
-        const A = this.area, F = Layout.data.floors, vis = this.visible(), S = this.cam.s, list = [], placed = [], boxes = [], lines = [], spots = [], seats = [], doors = new Map(), body = this.bodyPx() * 0.35, area = { x: A.l, y: A.t, X: this.W - A.r, Y: this.H - A.b };
+        const A = this.area, F = Layout.data.floors, vis = this.visible(), S = this.cam.s, list = [], boxes = [], lines = [], spots = [], seats = [], doors = new Map(), body = this.bodyPx() * 0.35, area = { x: A.l, y: A.t, X: this.W - A.r, Y: this.H - A.b };
         const rect = (o, i) => { const k = S / F[i].pxPerMeter, r = (o.rot || 0) * Math.PI / 180, c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r)), hw = (o.w * c + o.h * s) / 2 * k, hh = (o.w * s + o.h * c) / 2 * k, p = this.toScreen(o.x + o.w / 2, o.y + o.h / 2, i); return { x: p.x - hw, y: p.y - hh, w: 2 * hw, h: 2 * hh, cx: p.x, cy: p.y }; };
         const hit = (a, b, g) => a.x < b.x + b.w + g && b.x < a.x + a.w + g && a.y < b.y + b.h + g && b.y < a.y + a.h + g, m = (X, Y, i) => { const p = this.at(i), c = this.cam; return { x: (X + p.x - c.x) * S, y: (Y + p.y - c.y) * S }; };
         for (const s of sim.stations) if (this.shows(s.floor)) { const b = rect(s.src, s.floor); boxes.push(b); list.push({ s, b, id: s.id, i: s.floor }); if (s.line && s.line.xs) for (let i = 0; i < Math.min(s.line.xs.length, 110); i += 4) lines.push(m(s.line.xs[i], s.line.ys[i], s.floor)); for (const o of s.spots || []) spots.push(m(o.x, o.y, s.floor)); }
         const frames = vis.map(i => ({ i, ...this.frame(i) })), many = vis.length > 1;
-        for (const i of vis) { const f = F[i]; for (const t of f.tables) seats.push(rect(t, i)); for (const r of f.restrooms || []) boxes.push({ ...rect(r, i), cost: 80 }); for (const c of Layout.data.connectors) for (const e of c.ends) if (e.floor === f.id) { const b = rect(e, i); boxes.push({ ...b, cost: 40 }); const n = this.N[e.side] || [0, 1], q = c.kind === 'elevator' ? 26 : 10, h = c.kind === 'elevator' ? 13 : 0; boxes.push({ x: b.cx - n[0] * (b.w / 2 + h) - q, y: b.cy - n[1] * (b.h / 2 + h) - 10, w: 2 * q, h: 20, cost: 95 }); } }
+        for (const i of vis) { const f = F[i]; for (const t of f.tables) seats.push(rect(t, i)); for (const r of f.restrooms || []) boxes.push({ ...rect(r, i), cost: 120 }); for (const c of Layout.data.connectors) for (const e of c.ends) if (e.floor === f.id) { const b = rect(e, i); boxes.push({ ...b, cost: 40 }); const n = this.N[e.side] || [0, 1], q = c.kind === 'elevator' ? 26 : 10, h = c.kind === 'elevator' ? 13 : 0; boxes.push({ x: b.cx - n[0] * (b.w / 2 + h) - q, y: b.cy - n[1] * (b.h / 2 + h) - 10, w: 2 * q, h: 20, cost: 95 }); } }
         if (many) for (const r of frames) boxes.push({ x: r.x, y: r.y - 26, w: 9 * F[r.i].name.length + 100, h: 23, cost: 200 });
         // the labels of the doors come first: a sign may never cover one. All doors of a floor get theirs on the same side.
         const all = vis.flatMap(i => [...F[i].entrances.map(e => ({ e, i, t: 'In' })), ...F[i].exits.map(e => ({ e, i, t: 'Out' }))]).map(d => { const p = this.toScreen(d.e.x, d.e.y, d.i); return { ...d, p, dot: { x: p.x - 8, y: p.y - 8, w: 16, h: 16 } }; }), tags = [];
@@ -722,41 +722,51 @@ const Render = {
             for (const d of mine) { let r = tag(d, way.f(d)); if (cost(d, r) >= 50) for (const n of [0, 1, 2, 3]) { const o = tag(d, n); if (cost(d, o) < cost(d, r)) r = o; } tags.push(r); doors.set(d.e.id, r); boxes.push({ ...r, cost: 300 }, { ...d.dot, cost: 120 }); }
         }
         const small = this.W < 700 && S < 16, dense = S < 12;
-        // the crowded ones choose first
         for (const a of list) a.near = list.reduce((n, b) => n + (Math.hypot(a.b.cx - b.b.cx, a.b.cy - b.b.cy) < 170 ? 1 : 0), 0);
-        list.sort((a, b) => b.near - a.near || (a.s.kind === 'food' ? -1 : 1) || a.b.cx - b.b.cx);
-        const out = [];
-        for (const e of list) {
-            const onScreen = e.b.cx > area.x && e.b.cy > area.y && e.b.cx < area.X && e.b.cy < area.Y;
-            const q = e.s.src.queue[0] || { x: 0, y: 0 }, qs = this.toScreen(q.x, q.y, e.i); let best = null;
-            for (const level of small ? (e.s.kind === 'food' && S > 9 ? [1, 0] : [0]) : dense ? [1, 0] : [2, 1, 0]) {
-                x.font = `600 12px ${this.FONT}`;
-                let name = e.s.name; const max = level === 2 ? 132 : 104; if (x.measureText(name).width > max) { while (name.length > 3 && x.measureText(name + '…').width > max) name = name.slice(0, -1); name = name.trimEnd() + '…'; }
-                const nw = level ? x.measureText(name).width : 0, w = level ? Math.ceil(46 + Math.max(nw, level === 2 ? 58 : 0) + 16) : 46, h = level === 2 ? 34 : 22; let bs = Infinity;
-                for (let dy = -96; dy <= 96; dy += 8) for (let dx = -112; dx <= 112; dx += 8) {
-                    const r = { x: e.b.cx + dx - w / 2, y: e.b.cy + dy - h / 2, w, h };
-                    if (onScreen && (r.x < area.x || r.y < area.y || r.x + w > area.X || r.y + h > area.Y)) continue;
-                    if (placed.some(p => hit(p, r, 4)) || (onScreen && this.avoid.some(p => hit(p, r, 4)))) continue;
-                    // distance from the counter's edge, then penalties for hiding things
-                    const gx = Math.max(0, e.b.x - r.x - w, r.x - e.b.x - e.b.w), gy = Math.max(0, e.b.y - r.y - h, r.y - e.b.y - e.b.h);
-                    let c = Math.hypot(gx, gy) * 1.6 + Math.hypot(dx, dy) * 0.22; if (c > bs) continue;
-                    for (const b of boxes) if (hit(b, r, b.cost > 100 ? 3 : 1)) c += b === e.b ? 24 : b.cost || 46;
-                    if (many) for (const f of frames) if (f.i !== e.i && hit(f, r, 0)) c += 60;
-                    for (const p of lines) if (p.x > r.x - 5 && p.x < r.x + w + 5 && p.y > r.y - 5 && p.y < r.y + h + 5) c += 7;
-                    for (const p of spots) if (p.x > r.x - body && p.x < r.x + w + body && p.y > r.y - body && p.y < r.y + h + body) c += 22; // whoever is being served
-                    for (const p of seats) if (hit(p, r, 0)) c += 3;
-                    const mx = r.x + w / 2, my = r.y + h / 2, ex = Math.max(e.b.x, Math.min(e.b.x + e.b.w, mx)), ey = Math.max(e.b.y, Math.min(e.b.y + e.b.h, my)); // the tail should not run behind another sign
-                    for (const p of placed) for (const u of [0.25, 0.5, 0.75, 1]) if (hit(p, { x: mx + (ex - mx) * u, y: my + (ey - my) * u, w: 0, h: 0 }, 2)) { c += 40; break; }
-                    const own = Math.hypot(mx - ex, my - ey); // nearer to someone else's counter reads as their sign
-                    for (const b of list) if (b !== e && Math.hypot(mx - Math.max(b.b.x, Math.min(b.b.x + b.b.w, mx)), my - Math.max(b.b.y, Math.min(b.b.y + b.b.h, my))) < own - 4) { c += 35; break; }
-                    if (Math.hypot(r.x + w / 2 - qs.x, r.y + h / 2 - qs.y) < 24) c += 20;
-                    if (c < bs) { bs = c; best = { x: r.x, y: r.y, w, h, level, name, cost: c }; }
-                }
-                if (best && (best.cost < 95 || level === 0)) break;
+        x.font = `600 12px ${this.FONT}`; for (const e of list) { const fit = max => { let t = e.s.name; if (x.measureText(t).width > max) { while (t.length > 3 && x.measureText(t + '\u2026').width > max) t = t.slice(0, -1); t = t.trimEnd() + '\u2026'; } return { t, w: x.measureText(t).width }; }; e.names = [{ t: '', w: 0 }, fit(124), fit(132)]; }
+        const cross = (a, b, c, d) => { const o = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)); return o(a, b, c) !== o(a, b, d) && o(c, d, a) !== o(c, d, b); };
+        const cuts = (t, r, g) => { if (!t) return false; const X0 = r.x - g, Y0 = r.y - g, X1 = r.x + r.w + g, Y1 = r.y + r.h + g; if (Math.max(t[0].x, t[1].x) < X0 || Math.min(t[0].x, t[1].x) > X1 || Math.max(t[0].y, t[1].y) < Y0 || Math.min(t[0].y, t[1].y) > Y1) return false; return t.some(p => p.x >= X0 && p.x <= X1 && p.y >= Y0 && p.y <= Y1) || cross(t[0], t[1], { x: X0, y: Y0 }, { x: X1, y: Y1 }) || cross(t[0], t[1], { x: X0, y: Y1 }, { x: X1, y: Y0 }); };
+        // Every spot a sign could take, cheapest first. What it would hide is worked out once per station;
+        // after that, trying the stations in another order costs next to nothing.
+        const LIMIT = [Infinity, 175, 95], options = (e, level) => {
+            const old = (e.opt = e.opt || [])[level]; if (old) return old; const all = e.opt[level] = [], nm = e.names[level], w = level ? Math.ceil(46 + Math.max(nm.w, level === 2 ? 58 : 0) + 16) : 46, h = level === 2 ? 34 : 22, limit = LIMIT[level];
+            const reach = { x: e.b.cx - 118 - w / 2, y: e.b.cy - 102 - h / 2, w: 236 + w, h: 204 + h }, by = o => hit(o, reach, 0), at = (p, r, g) => p.x > r.x - g && p.x < r.x + w + g && p.y > r.y - g && p.y < r.y + h + g;
+            const B = boxes.filter(by), T = tags.filter(by), Z = seats.filter(by), A = this.avoid.filter(by), L = lines.filter(p => at(p, reach, 236)), U = spots.filter(p => at(p, reach, 236)), O = frames.filter(f => f.i !== e.i && by(f)), N = list.filter(o => o !== e && hit(o.b, reach, 60));
+            const q = e.s.src.queue[0] || { x: 0, y: 0 }, qs = this.toScreen(q.x, q.y, e.i), onScreen = e.b.cx > area.x && e.b.cy > area.y && e.b.cx < area.X && e.b.cy < area.Y;
+            for (let dy = -96; dy <= 96; dy += 8) for (let dx = -112; dx <= 112; dx += 8) {
+                const r = { x: e.b.cx + dx - w / 2, y: e.b.cy + dy - h / 2, w, h };
+                if (onScreen && (r.x < area.x || r.y < area.y || r.x + w > area.X || r.y + h > area.Y || A.some(p => hit(p, r, 4)))) continue;
+                // distance from the counter's edge, then penalties for hiding things
+                const gx = Math.max(0, e.b.x - r.x - w, r.x - e.b.x - e.b.w), gy = Math.max(0, e.b.y - r.y - h, r.y - e.b.y - e.b.h); let c = Math.hypot(gx, gy) * 1.6 + Math.hypot(dx, dy) * 0.22; if (c > limit) continue;
+                if (many && O.some(f => hit(f, r, 0))) { if (level) continue; c += 60; } // over the other floor it reads as a sign of that floor
+                for (const b of B) if (hit(b, r, b.cost > 100 ? 3 : 1)) c += b === e.b ? 24 : b.cost || 46; if (c > limit) continue;
+                const mx = r.x + w / 2, my = r.y + h / 2, ex = Math.max(e.b.x, Math.min(e.b.x + e.b.w, mx)), ey = Math.max(e.b.y, Math.min(e.b.y + e.b.h, my)), tail = ex < r.x || ex > r.x + w || ey < r.y || ey > r.y + h ? [{ x: mx, y: my }, { x: ex, y: ey }] : null;
+                if (tail) for (const d of T) if (cuts(tail, d, 1)) c += 60;
+                for (const p of L) if (at(p, r, 5)) c += 7;
+                for (const p of U) if (at(p, r, body)) c += 22; // whoever is being served
+                for (const p of Z) if (hit(p, r, 0)) c += 3;
+                const own = Math.hypot(mx - ex, my - ey); // nearer to someone else's counter reads as their sign
+                if (N.some(b => Math.hypot(mx - Math.max(b.b.x, Math.min(b.b.x + b.b.w, mx)), my - Math.max(b.b.y, Math.min(b.b.y + b.b.h, my))) < own - 4)) c += 35;
+                if (Math.hypot(mx - qs.x, my - qs.y) < 24) c += 20;
+                if (c <= limit) all.push({ x: r.x, y: r.y, w, h, level, name: nm.t, cost: c, tail });
             }
-            if (!best) continue;
-            placed.push(best); out.push({ ...best, id: e.id, i: e.i, dx: best.x - e.b.cx, dy: best.y - e.b.cy, ax: e.s.src.x + e.s.src.w / 2, ay: e.s.src.y + e.s.src.h / 2, hw: e.b.w / 2, hh: e.b.h / 2 });
-        }
+            return all.sort((a, b) => a.cost - b.cost);
+        };
+        const levels = small ? (S > 9 ? [1, 0] : [0]) : dense ? [1, 0] : [2, 1, 0], over = (a, b) => hit(a, b, 4), tangled = (a, b) => cuts(a.tail, b, 2) || cuts(b.tail, a, 2) || (a.tail && b.tail && cross(a.tail[0], a.tail[1], b.tail[0], b.tail[1]));
+        const place = order => {
+            const placed = [], poor = []; let score = 0;
+            for (const e of order) {
+                let best = null; for (const level of levels) { best = options(e, level).find(o => !placed.some(p => over(p.o, o) || tangled(p.o, o))); if (best) break; }
+                if (!best) { let bs = Infinity; for (const o of options(e, 0)) { if (o.cost >= bs) break; if (placed.some(p => over(p.o, o))) continue; const c = o.cost + (placed.some(p => tangled(p.o, o)) ? 70 : 0); if (c < bs) { bs = c; best = o; } } score -= 200; } // last resort: just the time, even if a pointer line has to cross something
+                if (!best) { poor.push(e); score -= 1000; continue; }
+                if (best.level) score += e.s.kind === 'food' ? 150 : 100; else poor.push(e); score -= best.cost / 10; placed.push({ e, o: best });
+            }
+            return { placed, poor, score };
+        };
+        // The crowded ones choose first. While someone is left without a name, let them choose earlier.
+        const food = e => e.s.kind === 'food' ? 0 : 1; let order = list.slice().sort((a, b) => b.near - a.near || food(a) - food(b) || a.b.cx - b.b.cx), win = null;
+        for (let i = 0; i < (levels.length > 1 ? 48 : 1); i++) { const r = place(order); if (!win || r.score > win.score) win = r; if (!win.poor.length && i >= 16) break; const P = new Set(r.poor); order = i % 6 === 5 || !r.poor.length ? list.map(e => [Math.sin((e.b.cx + 3 * e.b.cy + 1) * (i + 1)), e]).sort((a, b) => a[0] - b[0]).map(q => q[1]) : [...r.poor, ...order.filter(e => !P.has(e))]; } // now and then a fresh shuffle, the same one every time
+        const out = win.placed.map(({ e, o }) => ({ ...o, id: e.id, i: e.i, dx: o.x - e.b.cx, dy: o.y - e.b.cy, ax: e.s.src.x + e.s.src.w / 2, ay: e.s.src.y + e.s.src.h / 2, hw: e.b.w / 2, hh: e.b.h / 2 }));
         this._signs = { sim, s: S, key, list: out, doors, tiny: small && S < 7.5 };
     },
     _drawSigns(x, s) {
@@ -785,21 +795,29 @@ const Render = {
                 if (g.level === 2) { x.font = `500 11px ${this.FONT}`; x.fillStyle = '#4d5d55'; x.fillText(n ? n + ' in line' : 'No line', g.x + 52, g.y + 24.5); }
             }
         }
+        for (const g of S.list) if (sel.has(g.id) && by.get(g.id) && (g.dot || !g.level)) { // no room for its name on the map, so it is said while the station is open
+            const name = by.get(g.id).name, a = this.toScreen(g.ax, g.ay, g.i), A = this.area; x.font = `600 12.5px ${this.FONT}`; const w = x.measureText(name).width + 18, h = 24, X = Math.max(A.l, Math.min(this.W - A.r - w, (g.dot ? a.x : g.x + g.w / 2) - w / 2)), top = g.dot ? a.y - 9 : g.y - 3, Y = top - h < A.t ? (g.dot ? a.y + 9 : g.y + g.h + 3) : top - h;
+            x.fillStyle = this.C.ink; x.beginPath(); this._rr(x, X, Y, w, h, 6); x.fill(); x.lineWidth = 2; x.strokeStyle = this.C.gold; x.stroke(); x.fillStyle = '#fffdf6'; x.textAlign = 'left'; x.fillText(name, X + 9, Y + h / 2 + 0.5);
+        }
     },
 
     // ---------- what is under the pointer? (CSS px) ----------
+    // Whatever was actually hit wins: a sign, a stairs badge, then a counter or restroom, then a
+    // student. A near miss goes to the closest of them.
     pick(sx, sy, s) {
-        const sim = s.sim; if (!sim) return null;
-        if (this.opts.signs && this._signs) for (const g of this._signs.list) if (g.dot ? Math.hypot(g.px - sx, g.py - sy) < (s.touch ? 14 : 8) : sx >= g.x - 3 && sy >= g.y - 3 && sx <= g.x + g.w + 3 && sy <= g.y + g.h + 3) return { type: 'station', id: g.id };
-        const reach = Math.max(s.touch ? 20 : 11, this.bodyPx() * 0.4); let best = null, bd = reach;
-        if (this.opts.people) for (const a of sim.agents) if (this.shows(a.floor) && a.mode !== 'inside') { const p = this.agentScreen(a, s), d = Math.hypot(p.x - sx, p.y - sy); if (d < bd) { bd = d; best = a; } }
-        const badge = (this._badges || []).find(b => Math.hypot(b.x - sx, b.y - sy) <= b.r + (s.touch ? 5 : 0)); if (badge && (!best || bd > 5)) return { type: 'connector', id: badge.id };
-        if (best) return { type: 'student', id: best.id, agent: best };
-        const w = this.toWorld(sx, sy), f = Layout.data.floors[w.floor], pad = (s.touch ? 10 : 6) * f.pxPerMeter / this.cam.s;
-        const inside = o => { const r = -(o.rot || 0) * Math.PI / 180, dx = w.x - o.x - o.w / 2, dy = w.y - o.y - o.h / 2; return Math.abs(dx * Math.cos(r) - dy * Math.sin(r)) <= o.w / 2 + pad && Math.abs(dx * Math.sin(r) + dy * Math.cos(r)) <= o.h / 2 + pad; };
-        for (const q of f.stations) if (inside(q)) return { type: 'station', id: q.id };
-        for (const q of f.restrooms || []) if (inside(q)) return { type: 'restroom', id: q.id };
-        for (const c of Layout.data.connectors) for (const e of c.ends) if (e.floor === f.id && inside(e)) return { type: 'connector', id: c.id };
-        return null;
+        const sim = s.sim; if (!sim) return null; const near = [], add = (d, max, r) => { if (d <= max) near.push({ d, r }); }, best = () => near.length ? near.reduce((a, b) => b.d < a.d ? b : a).r : null;
+        const signs = this.opts.signs && this._signs ? this._signs.list : [], away = g => g.dot ? Math.max(0, Math.hypot(g.px - sx, g.py - sy) - 5.5) : Math.hypot(Math.max(0, g.x - sx, sx - g.x - g.w), Math.max(0, g.y - sy, sy - g.y - g.h));
+        for (const g of signs) if (!g.dot && away(g) === 0) return { type: 'station', id: g.id };
+        for (const g of signs) if (g.dot) add(Math.hypot(g.px - sx, g.py - sy), 6, { type: 'station', id: g.id }); if (near.length) return best();
+        for (const b of this._badges || []) add(Math.hypot(b.x - sx, b.y - sy), b.r, { type: 'connector', id: b.id }); if (near.length) return best();
+        const w = this.toWorld(sx, sy), f = Layout.data.floors[w.floor], k = this.cam.s / f.pxPerMeter; // css px per plan px
+        const gap = o => { const r = -(o.rot || 0) * Math.PI / 180, dx = w.x - o.x - o.w / 2, dy = w.y - o.y - o.h / 2; return Math.hypot(Math.max(0, Math.abs(dx * Math.cos(r) - dy * Math.sin(r)) - o.w / 2), Math.max(0, Math.abs(dx * Math.sin(r) + dy * Math.cos(r)) - o.h / 2)) * k; };
+        const rooms = f.restrooms || [], hit = [...f.stations.map(q => ['station', q]), ...rooms.map(q => ['restroom', q])]; for (const [type, q] of hit) if (gap(q) === 0) add(Math.hypot(w.x - q.x - q.w / 2, w.y - q.y - q.h / 2), Infinity, { type, id: q.id }); if (near.length) return best();
+        const body = this.bodyPx() * 0.4, reach = Math.max(s.touch ? 20 : 11, body); let who = null, wd = reach;
+        if (this.opts.people) for (const a of sim.agents) if (this.shows(a.floor) && a.mode !== 'inside') { const p = this.agentScreen(a, s), d = Math.hypot(p.x - sx, p.y - sy); if (d < wd) { wd = d; who = a; } }
+        if (who) { const r = { type: 'student', id: who.id, agent: who }; if (wd <= Math.max(4, body)) return r; add(wd - Math.max(4, body), Infinity, r); }
+        const slop = s.touch ? 12 : 6; for (const g of signs) add(away(g), g.dot && s.touch ? 14 : slop, { type: 'station', id: g.id }); for (const b of this._badges || []) add(Math.max(0, Math.hypot(b.x - sx, b.y - sy) - b.r), slop, { type: 'connector', id: b.id });
+        for (const [type, q] of hit) add(gap(q), slop, { type, id: q.id }); for (const c of Layout.data.connectors) for (const e of c.ends) if (e.floor === f.id) add(gap(e), slop, { type: 'connector', id: c.id });
+        return best();
     }
 };
