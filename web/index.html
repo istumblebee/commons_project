@@ -1,187 +1,90 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Dining Hall Flow Simulator</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🍽️</text></svg>">
-<style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; overflow: hidden; }
-    body {
-        font-family: system-ui, -apple-system, sans-serif;
-        background: #101018; color: #e8e8ee;
-        display: flex; flex-direction: column;
-    }
-    header {
-        display: flex; align-items: center; gap: 10px;
-        padding: 8px 14px; background: #1b1b28; border-bottom: 1px solid #2e2e42;
-        flex-wrap: wrap;
-    }
-    header h1 { font-size: 16px; margin-right: 8px; white-space: nowrap; }
-    .btn {
-        background: #2c2c40; color: #e8e8ee; border: 1px solid #44445e;
-        padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
-    }
-    .btn:hover { background: #3a3a55; }
-    .btn.active { background: #e94560; border-color: #e94560; color: #fff; }
-    .btn.primary { background: #e94560; border-color: #e94560; }
-    .btn.danger { background: #7c2830; border-color: #a03642; margin-top: 10px; width: 100%; }
-    .hud { margin-left: auto; display: flex; gap: 16px; font-size: 13px; align-items: center; }
-    .hud b { color: #ffd166; font-variant-numeric: tabular-nums; }
-    main { flex: 1; display: flex; min-height: 0; }
-    #canvas-holder { flex: 1; position: relative; min-width: 0; }
-    #view { position: absolute; inset: 0; display: block; cursor: grab; }
-    aside {
-        width: 320px; background: #1b1b28; border-left: 1px solid #2e2e42;
-        overflow-y: auto; padding: 12px; font-size: 13px; flex-shrink: 0;
-    }
-    aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em;
-        color: #9a9ab5; margin: 14px 0 6px; }
-    aside h2:first-child { margin-top: 0; }
-    .toolgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    label { display: block; margin: 7px 0; color: #c6c6d8; }
-    label.row { display: flex; align-items: center; gap: 7px; }
-    input[type=text], input[type=number], textarea {
-        width: 100%; margin-top: 3px; background: #101018; color: #e8e8ee;
-        border: 1px solid #44445e; border-radius: 5px; padding: 5px 7px; font-size: 13px;
-    }
-    input[type=color] { width: 100%; height: 30px; margin-top: 3px; border: none; background: none; }
-    input[type=range] { width: 100%; }
-    textarea { font-family: ui-monospace, monospace; font-size: 12px; resize: vertical; }
-    .hint { color: #8a8aa5; font-size: 12px; line-height: 1.45; margin: 6px 0; }
-    #hint { padding: 5px 14px; background: #16161f; color: #9a9ab5; font-size: 12px;
-        border-top: 1px solid #2e2e42; min-height: 26px; }
-    .props-title { font-weight: 600; color: #ffd166; margin-bottom: 6px; }
-    .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
-    .stat { background: #24243a; border-radius: 6px; padding: 7px 9px; }
-    .stat b { display: block; font-size: 15px; color: #ffd166; }
-    .stat span { color: #9a9ab5; font-size: 11px; }
-    .stat-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    .stat-table th { text-align: left; color: #9a9ab5; font-weight: 500;
-        border-bottom: 1px solid #2e2e42; padding: 3px 4px; }
-    .stat-table td { padding: 3px 4px; border-bottom: 1px solid #22223a; }
-    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
-    canvas.panel-canvas { width: 100%; background: #101018; border: 1px solid #2e2e42;
-        border-radius: 6px; display: block; }
-    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
-    .filebtn { position: relative; overflow: hidden; display: inline-block; }
-    .filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-    .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: #9a9ab5; margin-top: 6px; }
-</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17493b">
+<title>Dining hall simulator</title>
+<meta name="description" content="Watch simulated students move through a dining hall, find where the lines build up, and test changes.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317493b'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23fffdf6'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23f5b82e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/editor.css">
 </head>
-<body>
-<header>
-    <h1>🍽️ Dining Hall Flow Simulator</h1>
-    <button class="btn active" id="btn-mode-sim">Simulate</button>
-    <button class="btn" id="btn-mode-edit">Edit Layout</button>
-    <span style="width:12px"></span>
-    <button class="btn primary" id="btn-play">▶ Run</button>
-    <button class="btn" id="btn-restart">⟲ Restart</button>
-    <button class="btn" id="btn-speed">×5</button>
-    <button class="btn" id="btn-fit">Fit View</button>
-    <div class="hud">
-        <span>🕐 <b id="hud-clock">11:00 AM</b></span>
-        <span>inside <b id="hud-inside">0</b></span>
-        <span>entered <b id="hud-entered">0</b></span>
+<body data-mode="run" data-sheet="low">
+
+<main id="stage" aria-label="Dining hall map">
+    <canvas id="map" tabindex="0" aria-label="Map of the dining hall. Drag to move, scroll to zoom, click a student or a station to see more."></canvas>
+</main>
+
+<header id="bar">
+    <button id="menuBtn" class="barbtn" aria-haspopup="true" aria-expanded="false" aria-controls="menu"></button>
+    <div class="seg" id="modes" role="group" aria-label="Mode">
+        <button data-mode="run" aria-pressed="true">Run</button>
+        <button data-mode="edit" aria-pressed="false">Edit layout</button>
+    </div>
+    <div id="history">
+        <button id="undo" class="barbtn icon" aria-label="Undo"></button>
+        <button id="redo" class="barbtn icon" aria-label="Redo"></button>
     </div>
 </header>
 
-<main>
-    <div id="canvas-holder"><canvas id="view"></canvas></div>
+<section id="transport" aria-label="Playback">
+    <button id="play" aria-label="Play"></button>
+    <div id="readout">
+        <div id="clock" aria-label="Time in the simulation">11:00 AM</div>
+        <div id="inside"><b id="insideN">0</b> <span>inside</span></div>
+    </div>
+    <div id="timeline" role="slider" tabindex="0" aria-label="Time of day. Pick a time to skip to it." aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas></canvas><div id="tlTip" hidden></div></div>
+    <button id="rush" class="barbtn">Skip to rush</button>
+    <div class="seg" id="speeds" role="group" aria-label="Speed"></div>
+    <button id="restart" class="barbtn icon" aria-label="Start the day again" title="Start the day again"></button>
+</section>
 
-    <!-- ============ SIMULATION PANEL ============ -->
-    <aside id="sim-panel">
-        <h2>Live stats</h2>
-        <div id="stats"><div class="hint">Press ▶ Run to start.</div></div>
-        <h2>Crowding over time</h2>
-        <canvas id="chart" class="panel-canvas" height="150"></canvas>
+<div id="skipping" role="status" hidden><span id="skipText"></span><progress id="skipBar" max="1" value="0"></progress><button id="skipStop">Stop here</button></div>
 
-        <h2>Arrivals (students/min through the day)</h2>
-        <canvas id="arrivals" class="panel-canvas" height="110"></canvas>
-        <div class="hint">Drag the bars, or import real swipe counts:</div>
-        <button class="btn filebtn" style="width:100%">Import arrivals CSV ("11:15, 42" per line)
-            <input type="file" id="file-csv" accept=".csv,.txt"></button>
+<nav id="left" aria-label="Floors and map view">
+    <div id="floors"></div>
+    <button id="viewBtn" class="chip" aria-haspopup="true" aria-expanded="false" aria-controls="view"></button>
+    <button id="issuesBtn" class="chip" aria-haspopup="true" aria-expanded="false" aria-controls="issues" hidden></button>
+</nav>
 
-        <h2>Service window</h2>
-        <div class="grid2">
-            <label>Opens at <input type="text" id="inp-open" placeholder="11:00"></label>
-            <label>Duration (min) <input type="number" id="inp-duration" min="15" step="15"></label>
-        </div>
+<div id="zoom" role="group" aria-label="Zoom">
+    <button id="zoomIn" aria-label="Zoom in"></button><button id="zoomOut" aria-label="Zoom out"></button><button id="zoomFit" aria-label="Show the whole floor" title="Show the whole floor"></button>
+</div>
+<div id="legend" aria-label="What the colors mean"></div>
 
-        <h2>Student behavior</h2>
-        <div class="grid2">
-            <label>Decisive %<input type="number" id="inp-decisive" min="0" max="100"></label>
-            <label>Dessert %<input type="number" id="inp-dessert" min="0" max="100"></label>
-            <label>Seconds %<input type="number" id="inp-seconds" min="0" max="100"></label>
-            <label>Patience (min)<input type="number" id="inp-patience" min="1"></label>
-            <label>Eat min (min)<input type="number" id="inp-eatmin" min="1"></label>
-            <label>Eat max (min)<input type="number" id="inp-eatmax" min="1"></label>
-        </div>
+<div id="menu" class="pop" hidden></div>
+<div id="view" class="pop" hidden></div>
+<div id="issues" class="pop" hidden></div>
+<div id="windows"></div>
 
-        <h2>Diet mix (relative weights)</h2>
-        <div class="grid2">
-            <label>Omnivore<input type="number" id="diet-omnivore" min="0"></label>
-            <label>Vegetarian<input type="number" id="diet-vegetarian" min="0"></label>
-            <label>Vegan<input type="number" id="diet-vegan" min="0"></label>
-            <label>Halal<input type="number" id="diet-halal" min="0"></label>
-            <label>Gluten-free<input type="number" id="diet-glutenfree" min="0"></label>
-        </div>
-        <div class="legend">
-            <span><span class="dot" style="background:#f2f2f2"></span>omnivore</span>
-            <span><span class="dot" style="background:#7ce87c"></span>vegetarian</span>
-            <span><span class="dot" style="background:#2ecc40"></span>vegan</span>
-            <span><span class="dot" style="background:#66c7ff"></span>halal</span>
-            <span><span class="dot" style="background:#ffd166"></span>gluten-free</span>
-        </div>
+<aside id="panel" aria-label="Details">
+    <button id="sheetGrip" aria-label="Make the panel taller or shorter"></button>
+    <div id="tabs" role="tablist" aria-label="Panel">
+        <button role="tab" id="tab-now" aria-controls="pane-now" data-tab="now">Now</button>
+        <button role="tab" id="tab-find" aria-controls="pane-find" data-tab="find">Findings</button>
+        <button role="tab" id="tab-setup" aria-controls="pane-setup" data-tab="setup">Setup</button>
+        <button role="tab" id="tab-menus" aria-controls="pane-menus" data-tab="menus">Menus</button>
+    </div>
+    <div id="panes">
+        <section role="tabpanel" id="pane-now" aria-labelledby="tab-now"></section>
+        <section role="tabpanel" id="pane-find" aria-labelledby="tab-find" hidden></section>
+        <section role="tabpanel" id="pane-setup" aria-labelledby="tab-setup" hidden></section>
+        <section role="tabpanel" id="pane-menus" aria-labelledby="tab-menus" hidden></section>
+    </div>
+    <div id="editor"></div>
+</aside>
 
-        <h2>View</h2>
-        <label class="row"><input type="checkbox" id="chk-heat"> Bottleneck heatmap</label>
-        <label class="row"><input type="checkbox" id="chk-seats" checked> Show seats</label>
-        <label class="row"><input type="checkbox" id="chk-labels" checked> Station labels</label>
-        <label class="row"><input type="checkbox" id="chk-grid"> Walkability grid (debug)</label>
-        <label>Floorplan opacity <input type="range" id="rng-opacity" min="0" max="1" step="0.05"></label>
-    </aside>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<div id="toasts" role="status" aria-live="polite"></div>
+<div id="tip" hidden></div>
+<input type="file" id="file" hidden>
+<noscript><p style="padding:80px 20px">This simulator needs JavaScript to run.</p></noscript>
 
-    <!-- ============ EDITOR PANEL ============ -->
-    <aside id="edit-panel" style="display:none">
-        <h2>Tools</h2>
-        <div class="toolgrid">
-            <button class="btn active" data-tool="select">🖱 Select</button>
-            <button class="btn" data-tool="station">🍜 Station</button>
-            <button class="btn" data-tool="queue">🧍 Queue path</button>
-            <button class="btn" data-tool="table">🪑 Table</button>
-            <button class="btn" data-tool="wall">🧱 Wall (rect)</button>
-            <button class="btn" data-tool="wallline">📏 Wall (line)</button>
-            <button class="btn" data-tool="entrance">🟢 Entrance</button>
-            <button class="btn" data-tool="exit">🟠 Exit</button>
-        </div>
-        <div class="hint">Hold <b>Space</b> + drag (or middle-click) to pan while editing. Scroll to zoom.</div>
-
-        <h2>Selected item</h2>
-        <div id="props"><div class="hint">Nothing selected.</div></div>
-
-        <h2>Floor plan</h2>
-        <button class="btn filebtn" style="width:100%">Replace floorplan image
-            <input type="file" id="file-image" accept="image/*"></button>
-        <label>Scale: pixels per meter <input type="number" id="inp-ppm" min="5" max="500"></label>
-        <div class="hint">Walking speed, queue spacing, seat spacing and dot size all derive from this scale.</div>
-
-        <h2>Save / load</h2>
-        <button class="btn" id="btn-export" style="width:100%">⬇ Export layout + settings (JSON)</button>
-        <button class="btn filebtn" style="width:100%; margin-top:6px">⬆ Import layout JSON
-            <input type="file" id="file-import" accept=".json"></button>
-        <button class="btn danger" id="btn-reset-layout">Reset to default layout</button>
-        <div class="hint">Edits also autosave to this browser (localStorage).</div>
-    </aside>
-</main>
-
-<div id="hint"></div>
-
-<script src="js/util.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/default-layout.js"></script>
 <script src="js/layout.js"></script>
-<script src="js/nav.js"></script>
-<script src="js/sim.js"></script>
+<script src="js/lab.js"></script>
 <script src="js/render.js"></script>
 <script src="js/editor.js"></script>
 <script src="js/app.js"></script>

@@ -1,307 +1,245 @@
-// layout.js - layout data model, defaults, persistence
-// World coordinate system == floorplan image pixels (one source of truth).
+// layout.js - the current layout + settings: loading, migration, undo, saving.
+// See docs/ARCHITECTURE.md for the schema.
 'use strict';
 
 const Layout = {
-    STORAGE_KEY: 'diningSim.layout.v2',
-    SETTINGS_KEY: 'diningSim.settings.v2',
+    KEY: 'diningSim.v3',
+    OLD_LAYOUT_KEY: 'diningSim.layout.v2', OLD_SETTINGS_KEY: 'diningSim.settings.v2',
 
-    data: null,     // current layout (see schema below)
-    settings: null, // simulation settings
-    onChange: [],   // listeners (nav rebuild, autosave, ...)
+    data: null, settings: null,
+    saveError: null,        // set when the browser refused to autosave
+    _listeners: [], _undo: [], _redo: [], _images: new Map(), _last: null,
 
-    /* Schema:
-    layout = {
-      world: { width, height, pxPerMeter },
-      image: { src, opacity, visible },
-      walls: [ {id, kind:'rect', x,y,w,h} | {id, kind:'line', pts:[{x,y}..], thick} ],
-      stations: [ {id, name, color, x,y,w,h, servers, serviceMean, serviceSd,
-                   isDishReturn, isDessert, queue:[{x,y}..],  // queue[0] = serve point
-                   menu: [{name, veg:'vegan'|'vegetarian'|'meat', gf, halal, pop}] } ],
-      tables: [ {id, x,y,w,h, seats} ],   // seats=0 -> auto from perimeter
-      entrances: [ {id, x,y, name, weight} ],
-      exits: [ {id, x,y, name} ]
-    } */
-
+    // ---------- lifecycle ----------
     init() {
-        this.data = this.loadLocal(this.STORAGE_KEY) || this.defaultLayout();
-        this.settings = Object.assign(this.defaultSettings(), this.loadLocal(this.SETTINGS_KEY) || {});
-        this.migrate();
-    },
-
-    migrate() {
-        // Fill any missing fields so older saved layouts keep working.
-        const d = this.data;
-        d.world = Object.assign({ width: 3125, height: 2600, pxPerMeter: 50 }, d.world);
-        d.image = Object.assign({ src: '../assets/floorplan.png', opacity: 0.85, visible: true }, d.image);
-        for (const k of ['walls', 'stations', 'tables', 'entrances', 'exits']) if (!d[k]) d[k] = [];
-        for (const s of d.stations) {
-            if (!s.menu) s.menu = [];
-            if (!s.queue || s.queue.length < 2) s.queue = this.defaultQueueFor(s);
-            if (!s.servers) s.servers = 1;
+        const text = this._get(this.KEY), saved = this._parse(text);
+        this.data = null; this.settings = this.defaultSettings();
+        if (saved && saved.layout) try { this.data = this.normalize(saved.layout); this.settings = this.cleanSettings(saved.settings); } catch (e) { this.data = null; }
+        if (!this.data) {
+            if (text) try { localStorage.setItem(this.KEY + '.damaged', text); } catch (e) { /* no room to keep it */ }
+            const old = this._parse(this._get(this.OLD_LAYOUT_KEY)), oldSet = this._parse(this._get(this.OLD_SETTINGS_KEY));
+            if (oldSet) this.settings = this.cleanSettings(oldSet);
+            // the version-2 starting layout has been redrawn, so only carry it over if it was changed in any way
+            if (this._looksOld(old) && !this._isOldDefault(old)) try { this.data = this.normalize(old); } catch (e) { this.data = null; }
         }
+        if (!this.data) this.data = this.preset('commons');
+        this._last = this._snap();
+        if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('storage', e => { if (e.key === this.KEY && e.newValue) this._follow(e.newValue); });
+    },
+    // The page is open in another tab and something was changed there. Take it over, as a
+    // step that can be undone, so that the two tabs never overwrite each other's work.
+    _follow(text) {
+        const o = this._parse(text), was = [this.data, this.settings]; if (!o || !o.layout) return;
+        try { this.data = this.normalize(o.layout); this.settings = this.cleanSettings(o.settings); } catch (e) { [this.data, this.settings] = was; return; }
+        for (const f of this.data.floors) if ((o.noPicture || []).includes(f.id)) { const mine = was[0].floors.find(g => g.id === f.id); if (mine) f.image.src = mine.image.src; }
+        const now = this._snap(); if (now === this._last) { [this.data, this.settings] = was; return; }
+        this._record(now);
+        for (const fn of this._listeners) fn('undo');
+    },
+    on(fn) { this._listeners.push(fn); },
+
+    // Call after every finished edit. Records undo, saves, and tells listeners.
+    // what: 'layout' (default) or 'settings'
+    changed(what) {
+        const now = this._snap();
+        if (now !== this._last) this._record(now);
+        this.save();
+        for (const fn of this._listeners) fn(what || 'layout');
+    },
+    _record(now) {
+        this._undo.push(this._last); if (this._undo.length > 80) this._undo.shift();
+        this._redo.length = 0; this._last = now;
+        if (this._images.size > 12) { const used = this._undo.join() + now; for (const k of [...this._images.keys()]) if (!used.includes(k)) this._images.delete(k); }
+    },
+    canUndo() { return this._undo.length > 0; },
+    canRedo() { return this._redo.length > 0; },
+    undo() { return this._swap(this._undo, this._redo); },
+    redo() { return this._swap(this._redo, this._undo); },
+    _swap(from, to) {
+        if (!from.length) return false;
+        to.push(this._last); this._last = from.pop();
+        const s = JSON.parse(this._last);
+        for (const f of s.layout.floors) f.image.src = this._images.get(f.image.src) || '';
+        this.data = s.layout; this.settings = s.settings;
+        this.save();
+        for (const fn of this._listeners) fn('undo');
+        return true;
+    },
+    _snap() { // images are kept aside so undo history stays small
+        const layout = { ...this.data, floors: this.data.floors.map(f => {
+            const src = f.image.src || '';
+            const key = src.length < 200 ? src : 'img:' + src.length + ':' + this._hash(src);
+            if (src) this._images.set(key, src);
+            return { ...f, image: { ...f.image, src: key } };
+        }) };
+        return JSON.stringify({ layout, settings: this.settings });
     },
 
-    defaultSettings() {
-        return {
-            openTime: '11:00',
-            durationMin: 180,
-            binMin: 15,
-            // students per minute per 15-min bin (editable / CSV-importable)
-            arrivalRates: [2, 3, 5, 8, 10, 9, 7, 5, 4, 3, 2, 1],
-            dietMix: { omnivore: 62, vegetarian: 14, vegan: 8, halal: 9, glutenfree: 7 }, // percent
-            pDecisive: 0.55,    // go straight to a preferred station vs. browse first
-            pDessert: 0.25,     // chance of dessert after dish return
-            pSeconds: 0.08,     // chance of going back for another plate
-            eatMinMin: 10, eatMaxMin: 20,
-            walkSpeed: 1.3,     // m/s
-            patienceMin: 10,    // avg minutes willing to queue before bailing
+    _get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+    _parse(text) { try { return text ? JSON.parse(text) : null; } catch (e) { return null; } },
+    save() {
+        let full = false; this.saveError = null;
+        const put = (layout, noPicture) => {
+            try { localStorage.setItem(this.KEY, JSON.stringify({ layout, settings: this.settings, noPicture })); return true; }
+            catch (e) { full = full || /quota/i.test(e && e.name || ''); return false; }
         };
-    },
-
-    metersToPx(m) { return m * ((this.data && this.data.world.pxPerMeter) || 50); },
-
-    // ---- geometry helpers ----
-    seatSpacing() { return this.metersToPx(0.62); },
-    queueSpacing() { return this.metersToPx(0.55); },
-    agentRadius() { return this.metersToPx(0.22); },
-
-    // Generate seat positions around a table rect perimeter.
-    seatsForTable(t) {
-        const gap = this.seatSpacing(), off = this.metersToPx(0.38);
-        const pts = [];
-        const sides = [
-            { x0: t.x, y0: t.y - off, x1: t.x + t.w, y1: t.y - off },                 // top
-            { x0: t.x, y0: t.y + t.h + off, x1: t.x + t.w, y1: t.y + t.h + off },     // bottom
-            { x0: t.x - off, y0: t.y, x1: t.x - off, y1: t.y + t.h },                 // left
-            { x0: t.x + t.w + off, y0: t.y, x1: t.x + t.w + off, y1: t.y + t.h }      // right
-        ];
-        for (const s of sides) {
-            const len = U.dist(s.x0, s.y0, s.x1, s.y1);
-            const n = Math.floor(len / gap);
-            for (let i = 0; i < n; i++) {
-                const tt = (i + 0.5) / n;
-                pts.push({ x: U.lerp(s.x0, s.x1, tt), y: U.lerp(s.y0, s.y1, tt) });
+        if (put(this.data)) return true;
+        const old = full && this._get(this.OLD_LAYOUT_KEY); // the version-2 copy is no longer needed
+        if (old) { try { localStorage.removeItem(this.OLD_LAYOUT_KEY); if (put(this.data)) return true; localStorage.setItem(this.OLD_LAYOUT_KEY, old); } catch (e) { /* nothing more to win here */ } }
+        if (full) { // pictures take nearly all the space: leave out the biggest ones rather than lose the drawing
+            const slim = { ...this.data, floors: this.data.floors.map(f => ({ ...f })) }, gone = [];
+            for (const f of slim.floors.slice().sort((a, b) => b.image.src.length - a.image.src.length)) {
+                if (f.image.src.length < 1000) break;
+                f.image = { ...f.image, src: '' }; gone.push(f.id);
+                if (put(slim, gone)) { this.saveError = 'A plan picture is too big for the browser to remember. Everything else is saved. Use Save file to keep the picture too.'; return false; }
             }
         }
-        if (t.seats > 0 && pts.length > t.seats) {
-            // sample evenly down to the requested count
-            const out = [];
-            for (let i = 0; i < t.seats; i++) out.push(pts[Math.floor(i * pts.length / t.seats)]);
-            return out;
+        this.saveError = full ? 'This layout is too big for the browser to remember. Use Save file to keep it.' : 'This browser does not let the page remember your work. Use Save file to keep it.';
+        return false;
+    },
+    exportJSON() { return JSON.stringify({ layout: this.data, settings: this.settings }, null, 1); },
+    importJSON(text) {
+        const o = this._parse(String(text).replace(/^\uFEFF/, '')), raw = o && (o.layout || (Array.isArray(o.floors) || this._looksOld(o) ? o : null));
+        if (!raw || typeof raw !== 'object' || !(Array.isArray(raw.floors) || this._looksOld(raw))) throw new Error('That file is not a saved layout.');
+        const data = this.normalize(raw), settings = o.settings ? this.cleanSettings(o.settings) : this.settings;
+        this.data = data; this.settings = settings;
+        this.changed();
+    },
+    preset(name) { return this.normalize(name === 'twoFloor' ? DefaultLayouts.twoFloor() : DefaultLayouts.commons()); },
+    loadPreset(name) { this.data = this.preset(name); this.changed(); },
+
+    // ---------- settings ----------
+    defaultSettings() { return JSON.parse(JSON.stringify(DiningEngine.DEFAULT_SETTINGS)); },
+    cleanSettings(s) {
+        const d = this.defaultSettings(), out = { ...d }, N = this._num; s = s && typeof s === 'object' ? s : {};
+        const max = { durationMin: 1440, binMin: 120, eatMinMin: 240, eatMaxMin: 240, walkSpeed: 3, patienceMin: 120 }, min = { durationMin: 5, binMin: 1, walkSpeed: 0.3, patienceMin: 0.5, eatMinMin: 0.5, eatMaxMin: 0.5 };
+        for (const k of Object.keys(d)) if (typeof d[k] === 'number') out[k] = N(s[k], d[k], min[k] || 0, max[k] || 1);     // the rest are shares from 0 to 1
+        const t = /^(\d{1,2}):(\d{2})$/.exec(s.openTime || ''); if (t && t[1] < 24 && t[2] < 60) out.openTime = s.openTime;
+        if (Array.isArray(s.arrivalRates) && s.arrivalRates.length) out.arrivalRates = s.arrivalRates.slice(0, 1440).map(v => N(v, 0, 0, 200));
+        const m = s.dietMix && typeof s.dietMix === 'object' ? s.dietMix : null;
+        if (m) for (const k of Object.keys(d.dietMix)) out.dietMix[k] = N(m[k], 0, 0, 1000);
+        if (!Object.values(out.dietMix).some(v => v > 0)) out.dietMix = this.defaultSettings().dietMix;
+        return out;
+    },
+
+    // ---------- schema ----------
+    uid(p) { this._n = (this._n || 0) + 1; return (p || 'id') + '-' + Date.now().toString(36) + this._n.toString(36); },
+    // a number between lo and hi, or d when v is not one. Text such as "12" counts; true, null and lists do not.
+    _num(v, d, lo, hi) { const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? +v : NaN; return isFinite(n) ? Math.min(hi == null ? Infinity : hi, Math.max(lo == null ? -Infinity : lo, n)) : d; },
+    _hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h; },
+
+    // The simulator lays a fine grid over every floor, so a floor may be 40,000 square metres
+    // at most (200 x 200 m). This is the smallest scale that keeps to it.
+    MAX_M2: 40000,
+    minScale(w, h) { return Math.max(3, Math.ceil(Math.sqrt(w * h / this.MAX_M2) * 100) / 100); },
+
+    // Accepts version 2 or 3 (or a slightly broken file) and returns a clean version 3.
+    // Never throws away anything drawn, and returns its own output unchanged.
+    normalize(raw) {
+        const N = this._num, list = a => Array.isArray(a) ? a.filter(o => o && typeof o === 'object') : [];
+        let floors = raw && list(raw.floors), conns = raw && raw.connectors;
+        if (this._looksOld(raw)) {
+            const w = raw.world || {};
+            floors = [{ ...raw, id: 'floor-1', name: 'Main floor', width: w.width, height: w.height, pxPerMeter: w.pxPerMeter }]; conns = [];
         }
-        return pts;
+        if (!floors || !floors.length) throw new Error('This layout has no floors.');
+        const seen = new Set(['', '__proto__']);
+        const id = (o, p) => { let i = o.id != null ? String(o.id) : this.uid(p); while (seen.has(i)) i = this.uid(p); seen.add(i); return i; };
+        const text = (v, d) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 200) : '') || d;
+        const yes = v => v === true || v === 1 || v === 'true', at = v => N(v, 0, -1e5, 1e5);
+        const pt = p => ({ x: at(p.x), y: at(p.y) });
+        const rect = o => ({ x: at(o.x), y: at(o.y), w: N(o.w, 50, 0.01, 4e4), h: N(o.h, 50, 0.01, 4e4), rot: N(o.rot, 0, -1e4, 1e4) });
+        const src = v => typeof v === 'string' && (/^data:image\//i.test(v) || /^(\.\.?\/)*\w[\w./ -]*$/.test(v)) ? v : '';     // pictures inside the file or next to the page, never from another site
+        const color = c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c : '#4fc3f7';
+        const out = { version: 3, floors: [], connectors: [] };
+        floors.forEach((f, i) => {
+            const im = f.image || {}, width = N(f.width, 3125, 100, 20000), height = N(f.height, 2600, 100, 20000);
+            out.floors.push({
+                id: id(f, 'floor'), name: text(f.name, 'Floor ' + (i + 1)),
+                width, height, pxPerMeter: Math.max(this.minScale(width, height), N(f.pxPerMeter, 50, 3, 500)),
+                image: { src: src(im.src), opacity: N(im.opacity, 0.85, 0, 1), visible: im.visible !== false },
+                walls: list(f.walls).map(w => {
+                    const o = w.kind === 'line' ? { id: id(w, 'wall'), kind: 'line', pts: list(w.pts).map(pt), thick: N(w.thick, 12, 0.01, 4e4) } : { id: id(w, 'wall'), kind: 'rect', ...rect(w) };
+                    if (w.stairwell) o.stairwell = String(w.stairwell);
+                    return o;
+                }).filter(w => w.kind === 'rect' || w.pts.length > 1),
+                stations: list(f.stations).map(s => ({
+                    id: id(s, 'st'), name: text(s.name, 'Station'), color: color(s.color),
+                    kind: ['food', 'drinks', 'dessert', 'dish'].includes(s.kind) ? s.kind : yes(s.isDishReturn) ? 'dish' : yes(s.isDessert) ? 'dessert' : /drink|coffee|beverage/i.test(s.name || '') ? 'drinks' : 'food',
+                    ...rect(s), servers: Math.round(N(s.servers, 1, 1, 20)),
+                    serviceMean: N(s.serviceMean, 45, 1, 3600), serviceSd: N(s.serviceSd, 12, 0, 3600), closed: yes(s.closed),
+                    queue: list(s.queue).map(pt),
+                    menu: list(s.menu).map(m => ({ name: text(m.name, 'Item'), veg: ['vegan', 'vegetarian', 'meat'].includes(m.veg) ? m.veg : 'meat', gf: yes(m.gf), halal: yes(m.halal), pop: N(m.pop, 1, 0.1, 10) }))
+                })),
+                tables: list(f.tables).map(t => {
+                    const o = { id: id(t, 'tb'), ...rect(t), shape: t.shape === 'round' ? 'round' : 'rect', seats: Math.round(N(t.seats, 0, 0, 1000)) };
+                    if (typeof t.sides === 'string' && /^[nesw]+$/.test(t.sides)) o.sides = t.sides;
+                    return o;
+                }),
+                entrances: list(f.entrances).map(e => ({ id: id(e, 'in'), name: text(e.name, 'Entrance'), ...pt(e), weight: N(e.weight, 1, 0, 1e6) })),
+                exits: list(f.exits).map(e => ({ id: id(e, 'out'), name: text(e.name, 'Exit'), ...pt(e) }))
+            });
+        });
+        const at0 = new Map(out.floors.map((f, i) => [f.id, i]));
+        for (const c of list(conns)) {
+            const ends = list(c.ends).slice(0, 2).map(e => { const r = rect(e); delete r.rot; return { floor: String(e.floor), ...r, side: ['n', 'e', 's', 'w'].includes(e.side) ? e.side : 's' }; });
+            if (ends.length !== 2 || ends.some(e => !at0.has(e.floor)) || ends[0].floor === ends[1].floor) continue;
+            let dir = ['up', 'down'].includes(c.dir) ? c.dir : 'both'; const lift = c.kind === 'elevator';
+            if (at0.get(ends[0].floor) > at0.get(ends[1].floor)) { ends.reverse(); dir = { up: 'down', down: 'up' }[dir] || 'both'; }     // always [lower, upper]
+            out.connectors.push({ id: id(c, 'cn'), kind: lift ? 'elevator' : 'stairs', name: text(c.name, lift ? 'Elevator' : 'Stairs'), dir,
+                travelSec: N(c.travelSec, 0, 0, 600), capacity: Math.round(N(c.capacity, 8, 1, 40)), ends });
+        }
+        for (const f of out.floors) for (const s of f.stations) if (s.queue.length < 2) s.queue = this.defaultQueue(f, s);
+        return out;
+    },
+    _looksOld(o) { return !!o && typeof o === 'object' && !Array.isArray(o.floors) && [o.walls, o.stations, o.tables].some(Array.isArray); },     // version 2: one floor, lists at the top level
+    // Is this exactly the version-2 starting layout? Ids are random; how the picture is shown does not count.
+    _isOldDefault(d) {
+        const s = JSON.stringify(d, (k, v) => k === 'id' || k === 'opacity' || k === 'visible' ? undefined : typeof v === 'number' ? Math.round(v * 10) / 10 : v);
+        return this._hash(s) === 252952617;
     },
 
-    // Default queue path: extends from the bottom-center of the station, downward.
-    defaultQueueFor(s) {
-        const cx = s.x + s.w / 2, gap = this.metersToPx(0.5);
-        return [
-            { x: cx, y: s.y + s.h + gap },
-            { x: cx, y: s.y + s.h + gap + this.metersToPx(4) }
-        ];
+    // ---------- floors ----------
+    floor(id) { return this.data.floors.find(f => f.id === id) || null; },
+    floorIndex(id) { return this.data.floors.findIndex(f => f.id === id); },
+    // New empty floor above `belowId` (default: on top). Same size and scale, with an outer wall.
+    addFloor(name, belowId) {
+        const F = this.data.floors, at = belowId ? this.floorIndex(belowId) + 1 : F.length, b = F[Math.max(0, at - 1)];
+        const m = b.pxPerMeter, i = 0.6 * m, W = b.width - i, H = b.height - i;
+        const f = { id: this.uid('floor'), name: name || (F.length === 1 ? 'Second floor' : 'Floor ' + (at + 1)), width: b.width, height: b.height, pxPerMeter: b.pxPerMeter,
+            image: { src: '', opacity: 0.85, visible: true },
+            walls: [{ id: this.uid('wall'), kind: 'line', thick: Math.round(0.25 * m), pts: [{ x: i, y: i }, { x: W, y: i }, { x: W, y: H }, { x: i, y: H }, { x: i, y: i }] }],
+            stations: [], tables: [], entrances: [], exits: [] };
+        F.splice(at, 0, f);
+        return f;
+    },
+    removeFloor(id) {
+        if (this.data.floors.length < 2) return false;
+        this.data.floors = this.data.floors.filter(f => f.id !== id);
+        this.data.connectors = this.data.connectors.filter(c => c.ends.every(e => e.floor !== id));
+        return true;
     },
 
-    // ---- factories ----
-    makeStation(x, y, w, h, props) {
-        const s = Object.assign({
-            id: U.uid(), name: 'Station', color: '#4fc3f7',
-            x, y, w, h, servers: 1, serviceMean: 45, serviceSd: 15,
-            isDishReturn: false, isDessert: false, menu: [], queue: null
-        }, props || {});
-        if (!s.queue) s.queue = this.defaultQueueFor(s);
+    // ---------- factories (pixels) ----------
+    defaultQueue(f, s) { // out from the middle of the counter's lower edge
+        const m = f.pxPerMeter, p = DiningEngine.boxOf(s, 1), a = DiningEngine.boxPoint(p, 0, p.hh + 1.1 * m), b = DiningEngine.boxPoint(p, 0, p.hh + 6 * m);
+        return [a, b];
+    },
+    makeStation(f, r, props) {
+        const s = { id: this.uid('st'), name: 'New station', color: '#4fc3f7', kind: 'food', x: r.x, y: r.y, w: r.w, h: r.h, rot: 0, servers: 1, serviceMean: 45, serviceSd: 12, closed: false, queue: [],
+            menu: [{ name: 'Daily special', veg: 'meat', gf: false, halal: false, pop: 2 }, { name: 'Vegan option', veg: 'vegan', gf: true, halal: true, pop: 1 }], ...props };
+        if (!s.queue.length) s.queue = this.defaultQueue(f, s);
         return s;
     },
-    makeTable(x, y, w, h, seats) { return { id: U.uid(), x, y, w, h, seats: seats || 0 }; },
-    makeWallRect(x, y, w, h) { return { id: U.uid(), kind: 'rect', x, y, w, h }; },
-    makeWallLine(pts, thick) { return { id: U.uid(), kind: 'line', pts, thick: thick || 30 }; },
-
-    // ---- persistence ----
-    loadLocal(key) {
-        try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : null; }
-        catch (e) { return null; }
-    },
-    save() {
-        try {
-            localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.data));
-            localStorage.setItem(this.SETTINGS_KEY, JSON.stringify(this.settings));
-        } catch (e) { /* quota - ignore */ }
-    },
-    changed() {
-        this.save();
-        for (const fn of this.onChange) fn();
-    },
-    exportJSON() {
-        return JSON.stringify({ layout: this.data, settings: this.settings }, null, 2);
-    },
-    importJSON(text) {
-        const obj = JSON.parse(text);
-        if (obj.layout) {
-            this.data = obj.layout;
-            if (obj.settings) this.settings = Object.assign(this.defaultSettings(), obj.settings);
-        } else if (obj.world) {
-            this.data = obj; // bare layout
-        } else throw new Error('Unrecognized layout file');
-        this.migrate();
-        this.changed();
-    },
-    resetToDefault() {
-        this.data = this.defaultLayout();
-        this.settings = this.defaultSettings();
-        this.changed();
-    },
-
-    // ================= DEFAULT LAYOUT =================
-    // Traced from assets/floorplan.png (3125 x 2600 px). Rough pass - refine in the editor.
-    defaultLayout() {
-        const M = [
-            { name: 'Grill (Featured)', color: '#3ddc55', x: 1495, y: 1583, w: 333, h: 47, servers: 2, serviceMean: 55, serviceSd: 18,
-              queueDir: 'down-left',
-              menu: [
-                { name: 'Cheeseburger', veg: 'meat', gf: false, halal: false, pop: 3 },
-                { name: 'Grilled Chicken Sandwich', veg: 'meat', gf: false, halal: true, pop: 2 },
-                { name: 'Veggie Burger', veg: 'vegan', gf: false, halal: true, pop: 1 },
-                { name: 'Fries', veg: 'vegan', gf: true, halal: true, pop: 2 }
-              ] },
-            { name: 'Stir Fry', color: '#ff5ad5', x: 1164, y: 1583, w: 195, h: 47, servers: 1, serviceMean: 80, serviceSd: 25,
-              queueDir: 'down',
-              menu: [
-                { name: 'Chicken Stir Fry', veg: 'meat', gf: true, halal: true, pop: 3 },
-                { name: 'Tofu Stir Fry', veg: 'vegan', gf: true, halal: true, pop: 2 }
-              ] },
-            { name: 'Pasta', color: '#3b6cf0', x: 1978, y: 1583, w: 225, h: 47, servers: 1, serviceMean: 70, serviceSd: 20,
-              queueDir: 'down-right',
-              menu: [
-                { name: 'Chicken Alfredo', veg: 'meat', gf: false, halal: false, pop: 3 },
-                { name: 'Marinara Penne', veg: 'vegan', gf: false, halal: true, pop: 2 },
-                { name: 'GF Pasta Marinara', veg: 'vegan', gf: true, halal: true, pop: 1 }
-              ] },
-            { name: 'Salad Bar', color: '#39d5e8', x: 1427, y: 1966, w: 520, h: 90, servers: 4, serviceMean: 60, serviceSd: 25,
-              queueDir: 'down-left',
-              menu: [
-                { name: 'Build-Your-Own Salad', veg: 'vegan', gf: true, halal: true, pop: 3 },
-                { name: 'Grilled Chicken Topper', veg: 'meat', gf: true, halal: true, pop: 1 }
-              ] },
-            { name: 'True Balance', color: '#9b59f0', x: 1340, y: 1916, w: 55, h: 50, servers: 1, serviceMean: 50, serviceSd: 15,
-              queueDir: 'down',
-              menu: [
-                { name: 'Allergen-Free Plate', veg: 'vegan', gf: true, halal: true, pop: 2 }
-              ] },
-        ];
-        const walls = [];
-        const W = (x, y, w, h) => walls.push(this.makeWallRect(x, y, w, h));
-
-        // --- back-of-house / kitchen blocks (black on plan) ---
-        W(1500, 1625, 328, 250);  // central kitchen behind grill (aisle left above salad bar)
-        W(1156, 1625, 164, 290);  // left kitchen block (behind stir fry)
-        W(2023, 1625, 164, 422);  // right kitchen block (behind pasta)
-        W(1313, 1630, 47, 183);   // stir fry counter leg
-        W(1978, 1630, 47, 183);   // pasta counter leg
-        W(805, 1640, 336, 437);   // restrooms / service rooms (bottom-left of stations)
-        W(2250, 1688, 190, 360);  // room below dish return
-        W(750, 2078, 1690, 480);  // entire back-of-house band along the bottom
-
-        // --- upper-floor structures ---
-        W(320, 219, 250, 281);    // top-left booth room 1
-        W(586, 242, 273, 156);    // top-left booth room 2
-        W(633, 414, 242, 297);    // top-left booth room 3
-        W(352, 531, 258, 148);    // top-left booth room 4
-        W(1164, 164, 492, 148);   // private dining rooms (top center)
-        W(1672, 375, 890, 340);   // big black region (top right)
-        W(789, 773, 172, 430);    // central stairwells
-        W(1050, 700, 90, 90);     // round column
-        W(2375, 719, 219, 484);   // right stairwell
-        W(2560, 266, 550, 930);   // right-side rooms (off-limits)
-        W(2530, 1690, 580, 750);  // bottom-right rooms (off-limits)
-
-        // --- building boundary (slanted outline) ---
-        walls.push(this.makeWallLine([{ x: 70, y: 86 }, { x: 938, y: 86 }, { x: 3109, y: 156 }], 40));   // top
-        walls.push(this.makeWallLine([{ x: 70, y: 86 }, { x: 219, y: 1219 }, { x: 516, y: 2141 }, { x: 750, y: 2531 }], 40)); // left
-        walls.push(this.makeWallLine([{ x: 750, y: 2531 }, { x: 3109, y: 2500 }], 40)); // bottom
-        walls.push(this.makeWallLine([{ x: 3109, y: 156 }, { x: 3109, y: 2500 }], 40)); // right
-
-        // --- stations ---
-        const stations = [];
-        for (const m of M) {
-            const st = this.makeStation(m.x, m.y, m.w, m.h, {
-                name: m.name, color: m.color, servers: m.servers,
-                serviceMean: m.serviceMean, serviceSd: m.serviceSd, menu: m.menu, queue: [{ x: 0, y: 0 }]
-            });
-            st.queue = this.queueForDir(st, m.queueDir);
-            stations.push(st);
-        }
-        // Drinks + ice cream + dish return
-        const drinksMenu = [{ name: 'Fountain Drink', veg: 'vegan', gf: true, halal: true, pop: 2 }];
-        const iceMenu = [
-            { name: 'Soft Serve Cone', veg: 'vegetarian', gf: true, halal: true, pop: 3 },
-            { name: 'Vegan Sorbet', veg: 'vegan', gf: true, halal: true, pop: 1 }
-        ];
-        const dS = this.makeStation(838, 1583, 266, 47, {
-            name: 'Drinks South', color: '#f4e93c', servers: 3, serviceMean: 18, serviceSd: 6, menu: drinksMenu
-        });
-        dS.queue = this.queueForDir(dS, 'down');
-        const dN = this.makeStation(930, 320, 70, 300, {
-            name: 'Drinks North', color: '#f4e93c', servers: 2, serviceMean: 18, serviceSd: 6, menu: drinksMenu
-        });
-        dN.queue = [{ x: 1035, y: 470 }, { x: 1035, y: 640 }];
-        const iN = this.makeStation(930, 630, 70, 65, {
-            name: 'Ice Cream North', color: '#f05050', servers: 1, serviceMean: 35, serviceSd: 10, isDessert: true, menu: iceMenu
-        });
-        iN.queue = [{ x: 1035, y: 662 }, { x: 1120, y: 662 }, { x: 1120, y: 560 }]; // wraps a corner
-        const iS = this.makeStation(764, 1554, 55, 58, {
-            name: 'Ice Cream South', color: '#f05050', servers: 1, serviceMean: 35, serviceSd: 10, isDessert: true, menu: iceMenu
-        });
-        iS.queue = [{ x: 792, y: 1500 }, { x: 700, y: 1500 }, { x: 700, y: 1380 }]; // wraps a corner
-        const dish = this.makeStation(2261, 1583, 177, 50, {
-            name: 'Dish Return', color: '#ff9d2e', servers: 3, serviceMean: 8, serviceSd: 3, isDishReturn: true, menu: []
-        });
-        dish.queue = [{ x: 2349, y: 1540 }, { x: 2349, y: 1470 }, { x: 2200, y: 1470 }];
-        stations.push(dS, dN, iN, iS, dish);
-
-        // --- tables ---
-        const tables = [];
-        const T = (x, y, w, h, seats) => tables.push(this.makeTable(x, y, w, h, seats || 0));
-        // round-table grid, center of dining room (4 x 3)
-        for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++)
-            T(1203 + c * 161, 937 + r * 182, 78, 78, 8);
-        // long community tables, left side (6)
-        const longYs = [758, 867, 1016, 1125, 1273, 1383];
-        for (const y of longYs) T(360, y, 390, 44, 16);
-        // diagonal row of tables (top center)
-        T(1188, 617, 172, 40, 8); T(1391, 648, 172, 40, 8); T(1594, 672, 172, 40, 8);
-        T(1797, 695, 172, 40, 8); T(2000, 722, 172, 40, 8);
-        // slanted tables, right of round tables
-        for (let i = 0; i < 4; i++) T(1789 + i * 102, 867, 60, 200, 10);
-        // small square tables (2 rows of 3)
-        for (const y of [1094, 1240]) for (const x of [1797, 1938, 2078]) T(x, y, 48, 48, 4);
-        // booth strips along the south edge of dining room
-        T(1078, 1344, 266, 100, 10); T(1430, 1344, 461, 100, 16); T(1961, 1344, 289, 100, 10);
-        // vertical booth strip
-        T(1078, 836, 75, 470, 14);
-        // bottom-left small tables
-        T(555, 1656, 42, 42, 4); T(617, 1766, 42, 42, 4); T(563, 1875, 42, 42, 4); T(625, 1984, 42, 42, 4);
-
-        return {
-            world: { width: 3125, height: 2600, pxPerMeter: 50 },
-            image: { src: '../assets/floorplan.png', opacity: 0.85, visible: true },
-            walls, stations, tables,
-            entrances: [{ id: U.uid(), x: 2990, y: 1520, name: 'Main Entrance', weight: 1 }],
-            exits: [{ id: U.uid(), x: 2990, y: 1520, name: 'Main Exit' }]
-        };
-    },
-
-    // Build a queue polyline for a station given a rough direction hint.
-    queueForDir(s, dir) {
-        const g = 25, L = 220; // gap from counter, initial run length (px)
-        const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
-        switch (dir) {
-            case 'down':       return [{ x: cx, y: s.y - g }, { x: cx, y: s.y - g - L }];
-            case 'down-left':  return [{ x: cx, y: s.y - g }, { x: cx - L, y: s.y - g }];
-            case 'down-right': return [{ x: cx, y: s.y - g }, { x: cx + L, y: s.y - g }];
-            case 'left':       return [{ x: s.x - g, y: cy }, { x: s.x - g - L, y: cy }];
-            case 'right':      return [{ x: s.x + s.w + g, y: cy }, { x: s.x + s.w + g + L, y: cy }];
-            case 'up':         return [{ x: cx, y: s.y + s.h + g }, { x: cx, y: s.y + s.h + g + L }];
-            default:           return this.defaultQueueFor(s);
-        }
+    makeTable(r, props) { return { id: this.uid('tb'), x: r.x, y: r.y, w: r.w, h: r.h, rot: 0, shape: 'rect', seats: 0, ...props }; },
+    makeWall(r) { return { id: this.uid('wall'), kind: 'rect', x: r.x, y: r.y, w: r.w, h: r.h, rot: 0 }; },
+    makeWallLine(pts, thick) { return { id: this.uid('wall'), kind: 'line', pts, thick }; },
+    // Connector drawn on one floor; the other end starts at the same physical spot.
+    makeConnector(kind, lowerId, upperId, r, side) {
+        const a = this.floor(lowerId), b = this.floor(upperId), k = b.pxPerMeter / a.pxPerMeter, opp = { n: 's', s: 'n', e: 'w', w: 'e' };
+        const lift = kind === 'elevator', word = lift ? 'Elevator ' : 'Stairs '; let n = 1; while (this.data.connectors.some(c => c.name === word + n)) n++;
+        return { id: this.uid('cn'), kind, name: word + n, dir: 'both', travelSec: 0, capacity: 8,
+            ends: [{ floor: lowerId, x: r.x, y: r.y, w: r.w, h: r.h, side }, { floor: upperId, x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k, side: lift ? side : opp[side] }] };
     }
 };
+if (typeof module !== 'undefined') module.exports = { Layout };
