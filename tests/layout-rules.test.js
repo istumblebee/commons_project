@@ -36,7 +36,7 @@ test('people only take food that suits them', () => {
 });
 
 test('the shipped layouts have no errors or warnings', () => {
-    for (const L of [DefaultLayouts.commons(), DefaultLayouts.twoFloor()]) assert.deepEqual(E.validate(L).filter(i => i.level !== 'info'), []);
+    for (const L of [DefaultLayouts.secondFloorOnly(), DefaultLayouts.commons()]) assert.deepEqual(E.validate(L).filter(i => i.level !== 'info'), []);
 });
 
 test('validate() finds each problem', () => {
@@ -79,7 +79,7 @@ test('counts read as English', () => {
 });
 
 test('paths go round walls and never through them', () => {
-    const L = DefaultLayouts.commons(), g = new E.World(L).floors[0].grid, solid = new Solid(L), R = E.makeRng(3);
+    const L = DefaultLayouts.secondFloorOnly(), g = new E.World(L).floors[0].grid, solid = new Solid(L), R = E.makeRng(3);
     let n = 0;
     for (let k = 0; k < 400; k++) {
         const p = g.legal(R.range(0, g.w), R.range(0, g.h), 0.1), q = g.legal(R.range(0, g.w), R.range(0, g.h), 0.1);
@@ -93,5 +93,5 @@ test('paths go round walls and never through them', () => {
 test('things outside the plan are reported', () => {
     assert.ok(codes(change(smallRoom(), f => { f.stations[0].x = -900; })).includes('outside-plan'));
     assert.ok(codes(change(stackedRooms(2), (f, L) => { for (const e of L.connectors[0].ends) e.y = f.height + 200; })).includes('outside-plan'));
-    for (const k of ['commons', 'twoFloor']) assert.ok(!codes(DefaultLayouts[k]()).includes('outside-plan'));
+    for (const k of ['commons', 'secondFloorOnly']) assert.ok(!codes(DefaultLayouts[k]()).includes('outside-plan'));
 });

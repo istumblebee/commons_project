@@ -4,7 +4,7 @@ const { DefaultLayouts, audit } = require('./helpers.js');
 const { solidGround, everyoneHome } = require('./checks.js');
 
 test('four times the usual crowd', () => {
-    const A = audit(DefaultLayouts.commons(), { durationMin: 25, arrivalRates: [30, 40] }, { seed: 1 }), r = A.result;
+    const A = audit(DefaultLayouts.secondFloorOnly(), { durationMin: 25, arrivalRates: [30, 40] }, { seed: 1 }), r = A.result;
     solidGround(A); everyoneHome(A);
     assert.ok(r.people > 600);
     assert.ok(r.stuckPct < 8, `stuck ${r.stuckPct}%`);

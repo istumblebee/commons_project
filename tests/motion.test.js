@@ -6,7 +6,7 @@ const { solidGround, everyoneHome, smooth } = require('./checks.js');
 const RUSH = { durationMin: 45, arrivalRates: [6, 11, 8] };
 
 test('traced hall, lunch rush', () => {
-    const A = audit(DefaultLayouts.commons(), RUSH, { seed: 1 });
+    const A = audit(DefaultLayouts.secondFloorOnly(), RUSH, { seed: 1 });
     solidGround(A); everyoneHome(A); smooth(A);
     assert.ok(A.result.idlePct < 12, `counters idle ${A.result.idlePct}% of the time while people wait`);
     assert.ok(A.result.together > 0.95, `friends sit together: ${A.result.together}`);

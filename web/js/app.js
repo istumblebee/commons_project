@@ -223,18 +223,18 @@ const App = {
     // Two kinds of change: ones that move things around need a fresh start; servers, opening,
     // menus and names can be applied to the day that is running.
     hardKey(d) {
-        return JSON.stringify([d.floors.map(f => [f.id, f.width, f.height, f.pxPerMeter, f.walls, f.tables, f.entrances, f.exits, f.stations.map(q => [q.id, q.kind, q.x, q.y, q.w, q.h, q.rot, q.queue])]), d.connectors]);
+        return JSON.stringify([d.floors.map(f => [f.id, f.width, f.height, f.pxPerMeter, f.walls, f.tables, f.entrances, f.exits, f.stations.map(q => [q.id, q.kind, q.x, q.y, q.w, q.h, q.rot, q.queue, q.style, q.startEnd]), f.restrooms]), d.connectors]);
     },
     fullKey() { return JSON.stringify([Layout.data.floors.map(f => ({ ...f, image: 0, name: 0, stations: f.stations.map(q => ({ ...q, color: 0 })) })), Layout.data.connectors, Layout.settings]); },
     build() {
         const data = JSON.parse(JSON.stringify(Layout.data, (k, v) => k === 'src' ? '' : v));
         this.sim = new DiningEngine.Sim(data, clone(Layout.settings), { seed: 1 }); this.tried.clear();
-        this.hard = this.hardKey(Layout.data); this.owed = 0; this.alpha = 1; this.prev.f.fill(-1); this.prev.n = 0; this.behind = 0; this.saidDone = false;
+        this.hard = this.hardKey(Layout.data); this.owed = 0; this.alpha = 1; this.prev.f.fill(-1); this.prev.n = 0; Render._hops.clear(); this.saidDone = false;
         this.setIssues(this.sim.issues);
         for (const w of Object.values(Windows.open)) if (w.type === 'student' || !this.exists(w)) Windows.close(w.type); else Windows.rebuild(w);
         this.follow = false; Render.need = true;
     },
-    exists(w) { return w.type === 'station' ? this.sim.stations.some(q => q.id === w.id) : w.type === 'connector' ? this.sim.connectors.some(q => q.id === w.id) : false; },
+    exists(w) { const k = { station: 'stations', connector: 'connectors', restroom: 'restrooms' }[w.type]; return !!k && (this.sim[k] || []).some(q => q.id === w.id); },
     restart(play) { this.ff = null; this.build(); if (play != null) this.playing = play; this.refresh(true); },
     applySoft() {
         const sim = this.sim, now = new Map(stationsOf().map(q => [q.id, q]));
@@ -242,19 +242,19 @@ const App = {
             const q = now.get(st.id), o = st.src; if (!q) continue;
             st.name = o.name = q.name; o.color = st.color = q.color; o.serviceMean = q.serviceMean; o.serviceSd = q.serviceSd;
             if (JSON.stringify(o.menu) !== JSON.stringify(q.menu)) st.menu = o.menu = clone(q.menu);
-            if (o.servers !== q.servers) { o.servers = q.servers; if (st.spots.length !== q.servers) sim.setServers(st.id, q.servers); }
+            if (o.servers !== q.servers) { o.servers = q.servers; if (!walks(q) && st.spots.length !== q.servers) sim.setServers(st.id, q.servers); }
             if (o.closed !== q.closed) { o.closed = q.closed; if (st.open === q.closed) sim.setOpen(st.id, !q.closed); }
         }
         Object.assign(sim.settings, clone(Layout.settings)); sim.avgParty = sim.partyMix().reduce((a, [n, p]) => a + n * p, 0);
     },
     onLayout() {
         for (const b of document.querySelectorAll('#toasts .toast button:not(.close)')) b.parentNode.remove(); // an old Undo button would now undo something else
-        Render.setFloor(clamp(Render.floor, 0, Layout.data.floors.length - 1)); Render.invalidate();
+        Render.setFloor(clamp(Render.floor, 0, Layout.data.floors.length - 1)); Render.invalidate(); if (this.mode === 'run') { if (this.autoFit) Render.fit(); else Render.rearrange(); }
         if (this.mode === 'run') {
             if (this.hardKey(Layout.data) !== this.hard) this.build(); else this.applySoft();
             this.checkSoon();
         } else this.checkSoon();
-        if (Layout.saveError && !this.warnedSave) { this.warnedSave = true; this.toast(Layout.saveError); }
+        UI.hallNote(); if (Layout.saveError && !this.warnedSave) { this.warnedSave = true; this.toast(Layout.saveError); }
         this.refresh(true); Panel.layoutChanged();
     },
     checkSoon() { clearTimeout(this._chk); this._chk = setTimeout(() => { try { this.setIssues(DiningEngine.validate(JSON.parse(JSON.stringify(Layout.data, (k, v) => k === 'src' ? '' : v)))); } catch (e) { console.warn(e); } }, 350); },
@@ -271,14 +271,23 @@ const App = {
     setMode(m) {
         if (m === this.mode) return;
         this.ff = null; this.mode = m; document.body.dataset.mode = m; UI.closePops();
-        if (m === 'edit') { this.wasPlaying = this.playing; this.playing = false; if (isPhone()) UI.sheet('mid'); Editor.enter && Editor.enter(); }
-        else { Editor.exit && Editor.exit(); this.canvasCursor(''); if (this.hardKey(Layout.data) !== this.hard) { const had = this.sim.time > 0; this.build(); if (had) this.toast('The layout changed, so the day starts again from opening time.'); } else this.applySoft(); if (isPhone()) UI.sheet('low'); }
+        if (m === 'edit') { // one floor at a time: the one being looked at
+            const all = Render.all(); this.back = { all: Render.showAll, floor: Render.floor, cam: { ...Render.cam }, place: Render.place.map(q => ({ ...q })), fit: this.autoFit, W: innerWidth };
+            if (all && !this.autoFit) { const c = Render.middle(); Render.setFloor(Render.floorAt(c.x, c.y)); }
+            Render.editing = true; Render.hover = null; if (all) this.autoFit = true;
+            this.wasPlaying = this.playing; this.playing = false; if (isPhone()) UI.sheet('mid'); Editor.enter && Editor.enter();
+        } else {
+            Editor.exit && Editor.exit(); this.canvasCursor(''); Render.editing = false; if (this.hardKey(Layout.data) !== this.hard) { const had = this.sim.time > 0; this.build(); if (had) this.toast('The layout changed, so the day starts again from opening time.'); } else this.applySoft(); if (isPhone()) UI.sheet('low');
+            const b = this.back; Render.invalidate(); if (b && b.all && Layout.data.floors.length > 1) { Render.showAll = true; this.autoFit = b.fit || b.W !== innerWidth; if (!this.autoFit) { Render.cam = b.cam; Render.place = b.place; Render.floor = Math.min(b.floor, Layout.data.floors.length - 1); Render.rearrange(); } }
+        }
         Render.invalidate(); this.layoutPage(); this.refresh(true);
     },
-    setFloor(i) {
-        if (i === Render.floor || !Layout.data.floors[i]) return; const a = Render.f(), k = a.pxPerMeter, m = Render.middle(), c = Render.toWorld(m.x, m.y), sc = Render.view.scale;
-        Render.setFloor(i); const b = Render.f();
-        if (this.autoFit) Render.fit(); else Render.centerOn(c.x / k * b.pxPerMeter, c.y / k * b.pxPerMeter, sc * k / b.pxPerMeter);
+    showEverything() { Render.showAll = true; this.autoFit = true; this.follow = false; Render.fit(); UI.floors(); UI.legend(); },
+    setFloor(i) { // show one floor by itself; while editing, the floor to work on
+        const F = Layout.data.floors; if (!F[i]) return;
+        if (Render.all()) { Render.showAll = false; Render.setFloor(i); this.autoFit = true; Render.fit(); UI.floors(); UI.legend(); return; }
+        if (i === Render.floor) return; const m = Render.middle(), c = Render.toWorld(m.x, m.y), k = Render.f().pxPerMeter, S = Render.cam.s, b = F[i];
+        Render.setFloor(i); if (this.autoFit) Render.fit(); else Render.centerOn(c.x / k * b.pxPerMeter, c.y / k * b.pxPerMeter, S / b.pxPerMeter);
         if (!this.autoFit) { // a close-up of one floor is often a bare patch of another: show the whole floor instead
             const I = Render.insets, p = Render.toWorld(I.l, I.t), q = Render.toWorld(Render.W - I.r, Render.H - I.b), seen = o => o.x < q.x && o.y < q.y && o.x + o.w > p.x && o.y + o.h > p.y;
             if (![...b.stations, ...b.tables, ...Layout.data.connectors.flatMap(k => k.ends.filter(e => e.floor === b.id))].some(seen)) { this.autoFit = true; Render.fit(); }
@@ -286,11 +295,12 @@ const App = {
         if (this.mode === 'edit' && Editor.floorChanged) Editor.floorChanged(); UI.floors(); UI.legend();
     },
     goTo(floor, x, y, minMeter) { // pan to a place, zooming in if needed
-        if (floor !== Render.floor) this.setFloor(floor); this.autoFit = false; this.follow = false;
-        const sc = Math.max(Render.view.scale, (minMeter || 26) / Render.f().pxPerMeter); Render.centerOn(x, y, sc); this.flash = { floor, x, y, until: performance.now() + 2200 };
+        if (Render.all()) Render.floor = floor; else if (floor !== Render.floor) this.setFloor(floor); this.autoFit = false; this.follow = false;
+        Render.centerOn(x, y, Math.max(Render.cam.s, minMeter || 26) / Layout.data.floors[floor].pxPerMeter, floor); this.flash = { floor, x, y, until: performance.now() + 2200 };
         if (isPhone()) UI.sheet('low');
     },
-    goStation(id) { const F = Layout.data.floors; for (let i = 0; i < F.length; i++) { const q = F[i].stations.find(o => o.id === id); if (q) { this.goTo(i, q.x + q.w / 2, q.y + q.h / 2); return true; } } return false; },
+    findPlace(id) { const F = Layout.data.floors; for (let i = 0; i < F.length; i++) for (const k of ['stations', 'restrooms']) { const q = (F[i][k] || []).find(o => o.id === id); if (q) return { i, q }; } const c = Layout.data.connectors.find(o => o.id === id); return c ? { i: Layout.floorIndex(c.ends[0].floor), q: c.ends[0] } : null; },
+    goPlace(id) { const p = this.findPlace(id); if (p) this.goTo(p.i, p.q.x + p.q.w / 2, p.q.y + p.q.h / 2); return !!p; },
 
     // ---------- time ----------
     toggle() { if (this.mode !== 'run') return; if (this.sim.done) { this.restart(true); return; } this.playing = !this.playing; this.owed = 0; UI.bar(); },
@@ -308,7 +318,7 @@ const App = {
     },
     remember() { // where everyone is now, so the next step can be drawn smoothly
         const P = this.prev, S = this.sim; if (S.nextId > P.x.length) { const n = S.nextId * 2; for (const k of ['x', 'y']) { const o = P[k]; P[k] = new Float32Array(n); P[k].set(o); } const f = P.f; P.f = new Int8Array(n).fill(-1); P.f.set(f); }
-        P.n = S.nextId; for (const a of S.agents) { P.x[a.id] = a.x; P.y[a.id] = a.y; P.f[a.id] = a.floor; }
+        for (const a of S.agents) if (a.id < P.n && P.f[a.id] >= 0 && P.f[a.id] !== a.floor) Render.hop(a, P.x[a.id], P.y[a.id], P.f[a.id]); P.n = S.nextId; for (const a of S.agents) { P.x[a.id] = a.x; P.y[a.id] = a.y; P.f[a.id] = a.floor; }
     },
     frame(now) {
         requestAnimationFrame(t => this.frame(t));
@@ -316,7 +326,7 @@ const App = {
         if (document.hidden) return;
         const t0 = performance.now(), sim = this.sim; let moved = false, n = 0;
         if (this.mode === 'run' && this.ff) {
-            const t = this.ff.to; while (sim.time < t && !sim.done && performance.now() - t0 < 26) { sim.step(0.2); n++; } this.alpha = 1; moved = true;
+            const t = this.ff.to; while (sim.time < t && !sim.done && performance.now() - t0 < 26) { sim.step(0.2); n++; } this.alpha = 1; moved = true; this.prev.n = 0;
             if (sim.time >= t || sim.done) { this.ff = null; this.refresh(true); } UI.skip();
         } else if (this.mode === 'run' && this.playing && !sim.done) {
             const st = this.speed <= 5 ? 0.1 : 0.2, a0 = sim.time; this.owed += dt * this.speed;
@@ -336,16 +346,16 @@ const App = {
     scene() { return { mode: this.mode, sim: this.sim, alpha: this.alpha, prev: this.prev, sel: this.sel, flash: this.flash, lineOf: q => this.lineOf(q) }; },
     track() { // keep a chosen student in view
         const e = this.sel.find(q => q.type === 'student'); if (!e || this.mode !== 'run') return; const a = e.agent; if (a.state === 'gone') { this.follow = false; return; }
-        if (e.floor !== a.floor) { e.floor = a.floor; if (a.floor !== Render.floor) this.setFloor(a.floor); }
-        if (this.follow && a.floor === Render.floor) { const p = Render.agentScreen(a, this.scene()), m = Render.middle(), dx = m.x - p.x, dy = m.y - p.y, k = Render.reduced ? 1 : 0.12; if (Math.abs(dx) + Math.abs(dy) > 1) Render.panBy(dx * k, dy * k); }
+        if (e.floor !== a.floor) { e.floor = a.floor; if (Render.all()) Render.floor = a.floor; else if (a.floor !== Render.floor) this.setFloor(a.floor); }
+        if (this.follow && Render.shows(a.floor)) { const p = Render.agentScreen(a, this.scene()), m = Render.middle(), dx = m.x - p.x, dy = m.y - p.y, k = Render.reduced ? 1 : 0.12; if (Math.abs(dx) + Math.abs(dy) > 1) Render.panBy(dx * k, dy * k); }
     },
     // Every place that shows a line (signs, Now, station window) uses this one reading, so they never disagree.
     readLines() { const sim = this.sim; this.board = { sim, at: new Map(sim.stations.map(q => [q.id, { n: q.line.members.length, wait: sim.expectedWait(q) }])) }; Render.need = true; },
     lineOf(q) { if (!this.board || this.board.sim !== this.sim) this.readLines(); return this.board.at.get(q.id) || { n: q.line.members.length, wait: this.sim.expectedWait(q) }; },
     // Stations changed in today's run but not kept, so full-day runs do not know about them yet.
     tried: new Set(),
-    liveChanges() { return this.sim.stations.filter(q => this.tried.has(q.id) && q.reachable && (q.spots.length !== q.src.servers || q.open === !!q.src.closed)); },
-    keepLive(q) { const L = stationsOf().find(o => o.id === q.id); if (!L) return; L.servers = q.spots.length; L.closed = !q.open; q.src.servers = L.servers; q.src.closed = L.closed; },
+    liveChanges() { return this.sim.stations.filter(q => this.tried.has(q.id) && q.reachable && changed(q)); },
+    keepLive(q) { const L = stationsOf().find(o => o.id === q.id); if (!L) return; if (!walks(q)) L.servers = q.spots.length; L.closed = !q.open; q.src.servers = L.servers; q.src.closed = L.closed; },
     refresh(full) { this.readLines(); UI.bar(); UI.floors(); this.obstacles(); Windows.update(); Panel.update(full); Timeline.draw(); },
     stateOf(a) {
         if (a.mode === 'ride') return a.ride && a.ride.conn.kind === 'elevator' ? 'Riding the elevator' : 'On the stairs';
@@ -361,13 +371,15 @@ const App = {
     layoutPage() {
         const phone = isPhone(), cs = getComputedStyle(document.body), barH = parseFloat(getComputedStyle($('bar')).height) || 64; Render.resize();
         const pr = $('panel').getBoundingClientRect(), tr = $('transport').getBoundingClientRect(), panelW = phone ? 0 : parseFloat(cs.getPropertyValue('--panel')) || 384;
-        Render.insets = phone ? { l: 6, r: 24, t: barH + 56, b: innerHeight - Math.min(document.body.dataset.sheet === 'high' ? innerHeight * 0.5 : pr.top, this.mode === 'run' && tr.height ? tr.top : pr.top) + 40 } : { l: Math.max(14, Math.min(176, innerWidth * 0.12)), r: panelW + 14, t: barH + 12, b: 14 };
-        if (this.autoFit) Render.fit(); this.obstacles(); Render.need = true; Timeline.draw();
+        Render.insets = phone ? { l: 6, r: 24, t: barH + 56, b: innerHeight - Math.min(document.body.dataset.sheet === 'high' ? innerHeight * 0.5 : pr.top, this.mode === 'run' && tr.height ? tr.top : pr.top) + 40 } : { l: 14, r: panelW + 14, t: barH + 64, b: 14 };
+        const I = Render.insets; Render.area = phone ? { l: 6, r: 6, t: barH + 6, b: I.b - 34 } : { l: 8, r: panelW + 8, t: barH + 8, b: 8 };
+        this.obstacles(true); if (this.autoFit) Render.fit(); Render.need = true; Timeline.draw();
     },
-    obstacles() { // signs keep clear of the controls floating over the map
+    obstacles(quiet) { // signs keep clear of the controls floating over the map
         const list = []; for (const e of [...$('left').children, $('legend'), $('zoom')]) { const r = e.getBoundingClientRect(); if (r.width) list.push({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }); }
-        const k = JSON.stringify(list); if (k !== this._ok) { this._ok = k; Render.avoid = list; Render._signs = null; Render.need = true; }
+        const k = JSON.stringify(list); if (k !== this._ok) { this._ok = k; Render.avoid = list; Render._signs = null; Render.need = true; if (!quiet && this.autoFit && this.mode === 'run') Render.fit(); }
     },
+    hoverOn(k) { if ((k && k.id) !== (Render.hover && Render.hover.id)) { Render.hover = k; Render.need = true; } },
     canvasCursor(c) { if (Render.canvas.style.cursor !== c) Render.canvas.style.cursor = c; },
     toast(text, action) {
         const box = $('toasts'); box.replaceChildren();
@@ -376,6 +388,10 @@ const App = {
     undoToast(text) { this.toast(text, { label: 'Undo', run: () => Layout.undo() }); }
 };
 const isPhone = () => innerWidth <= 820;
+// Walk-along counters: people serve themselves, so the number of servers means nothing there.
+const walks = q => (q.src || q).style === 'walkalong';
+const changed = q => (!walks(q) && q.spots.length !== q.src.servers) || q.open === !!q.src.closed;
+const atCounter = q => walks(q) ? (q.walkers || []).length : q.spots.filter(p => p.who).length;
 
 // =====================================================================
 // Bar, floors, legend, menus on the map
@@ -385,7 +401,7 @@ const UI = {
         const b = $('menuBtn'); b.append(icon('menu'), h('span.t', {}, 'File')); b.title = 'Save, open and sample layouts'; b.setAttribute('aria-label', 'File menu');
         $('undo').append(icon('undo')); $('redo').append(icon('redo')); $('undo').title = 'Undo (Ctrl+Z)'; $('redo').title = 'Redo (Ctrl+Shift+Z)'; $('restart').append(icon('restart'));
         $('zoomIn').append(icon('plus')); $('zoomOut').append(icon('minus')); $('zoomFit').append(icon('fit')); $('sheetGrip').append(icon('up'));
-        $('viewBtn').append(icon('eye'), 'View');
+        $('viewBtn').append(icon('eye'), h('span.t', {}, 'View')); $('viewBtn').setAttribute('aria-label', 'View'); $('viewBtn').title = 'Colors, heat maps and what to show';
         for (const v of App.SPEEDS) $('speeds').append(h('button', { 'data-v': v, 'aria-pressed': 'false', 'aria-label': v === 1 ? 'Real time' : `${v} times real time`, onclick: () => App.setSpeed(v) }, v + 'x'));
         for (const q of $('modes').children) q.onclick = () => App.setMode(q.dataset.mode);
         $('play').onclick = () => App.toggle(); $('restart').onclick = () => { App.restart(App.playing); };
@@ -411,15 +427,20 @@ const UI = {
     speed(clear) { for (const b of $('speeds').children) { const slow = !clear && App.playing && +b.dataset.v === App.speed && App.real < App.speed * 0.85; b.classList.toggle('slow', slow); if (slow) { b.dataset.real = `(${App.real < 10 ? App.real.toFixed(1) : Math.round(App.real)}x)`; b.title = `This computer manages ${Math.round(App.real)}x right now`; } else b.removeAttribute('title'); } },
     skip() { const f = App.ff; $('skipping').hidden = !f; if (!f) return; setText($('skipText'), `Skipping ahead: ${timeText(openMin() + App.sim.time / 60)}`); $('skipBar').value = (App.sim.time - f.from) / Math.max(1, f.to - f.from); },
     floors() {
-        const F = Layout.data.floors, box = $('floors'), key = F.map(f => f.id + f.name).join('|') + App.mode;
+        const F = Layout.data.floors, box = $('floors'), edit = App.mode === 'edit', many = F.length > 1, all = Render.all(), key = F.map(f => f.id + f.name).join('|') + App.mode;
         if (this._fk !== key) {
-            this._fk = key; const add = h('button.add', { onclick: () => { App.setMode('edit'); if (Editor.addFloor) Editor.addFloor(); } }, icon('plus'), 'Add floor');
-            box.replaceChildren(...F.map((f, i) => h('button', { 'data-i': i, title: f.name, onclick: () => App.setFloor(i) }, h('span', {}, f.name), h('b'))).reverse(), add); // the top floor is on top
+            this._fk = key; const add = h('button.add', { title: 'Add floor', onclick: () => { App.setMode('edit'); if (Editor.addFloor) Editor.addFloor(); } }, icon('plus'), h('span.t', {}, 'Add floor'));
+            box.replaceChildren(...(many && !edit ? [h('button', { 'data-i': 'all', title: 'Show every floor at once', onclick: () => App.showEverything() }, h('span', {}, 'All floors'), h('b'))] : []), ...F.map((f, i) => h('button', { 'data-i': i, title: many && !edit ? `Show only ${f.name}` : f.name, onclick: () => App.setFloor(i) }, h('span', {}, f.name), h('b'))).reverse(), add); // the top floor is on top
         }
-        const n = F.map(() => 0); if (App.mode === 'run') for (const a of App.sim.agents) n[a.floor]++;
-        for (const b of box.children) if (b.dataset.i) { const i = +b.dataset.i; b.setAttribute('aria-pressed', String(i === Render.floor)); setText(b.lastChild, App.mode === 'run' ? String(n[i]) : ''); b.lastChild.title = App.mode === 'run' ? `${n[i]} on this floor` : ''; }
+        const n = F.map(() => 0); if (!edit) for (const a of App.sim.agents) n[a.floor]++;
+        for (const b of box.children) if (b.dataset.i) { const w = b.dataset.i === 'all', i = +b.dataset.i, c = w ? App.sim.agents.length : n[i]; b.setAttribute('aria-pressed', String(w ? all : !all && i === Render.floor)); setText(b.lastChild, edit ? '' : String(c)); b.lastChild.title = edit ? '' : `${c} ${w ? 'in the building' : 'on this floor'}`; }
     },
     HEATS: { crowd: ['Where people wait', 'Total time people spent standing or walking in each spot since opening. Tables are left out.'], slow: ['Where people slow down', 'Spots where walkers were held up by others.'], traffic: ['Footpaths', 'The routes people walked most.'] },
+    hallNote() { // someone who changed the old built-in hall is offered the new one, once
+        const old = $('hallNote'); if (!Layout.newHallAvailable) { if (old) old.remove(); return; } if (old) return;
+        document.body.append(h('section', { id: 'hallNote', 'aria-label': 'New layout available' }, h('b', {}, 'The full building is ready, with both floors'), h('p', {}, 'Loading it replaces the layout you have now. To keep a copy, choose File, then Save file first. You can also undo.'),
+            h('div.row', {}, h('button.btn.small.primary', { onclick: () => { this.closePops(); Layout.loadPreset('commons'); Render.setFloor(0); App.showEverything(); App.undoToast('Loaded Malkin Sacks Commons.'); } }, 'Load it'), h('button.btn.small', { onclick: () => { Layout.dismissNewHall(); this.hallNote(); } }, 'Keep mine'))));
+    },
     legend() {
         const el = $('legend'), by = Render.opts.colorBy, key = (c, t) => h('span.key', {}, h('span.dot', { style: `background:${c}` }), t), rows = [];
         if (Render.opts.people) rows.push(h('div.row', {}, ...(by === 'diet' ? DIETS().map(d => key(Render.DIET[d], DiningEngine.DIET_LABEL[d])) : by === 'doing' ? [key(Render.DOING.walking, 'Walking or at a counter'), key(Render.DOING.waiting, 'Waiting'), key(Render.DOING.eating, 'Eating')] : ['Happy', 'Fine', 'Restless', 'Annoyed', 'Fed up'].map((t, i) => key(Render.MOOD[i], t))), h('span.key', { title: 'They just gave up on a line, or have waited too long' }, h('span.bang', {}, '!'), 'Just had a complaint')));
@@ -427,28 +448,28 @@ const UI = {
         el.replaceChildren(...rows); el.hidden = !rows.length;
     },
     viewMenu(el) {
-        const o = Render.opts, f = Render.f(), set = (k, v) => { o[k] = v; Render._heat.at = 0; Render.need = true; Render._signs = null; this.legend(); this.saveView(); };
+        const o = Render.opts, pic = Render.visible().some(i => Layout.data.floors[i].image.src), set = (k, v) => { o[k] = v; Render._heat = {}; Render.need = true; Render._signs = null; this.legend(); this.saveView(); };
         const group = (name, title, list, cur, key) => [h('h3', { id: 'v-' + name }, title), h('div.choices', { role: 'radiogroup', 'aria-labelledby': 'v-' + name }, list.map(([v, t]) => h('label', {}, h('input', { type: 'radio', name, checked: cur === v, onchange: () => set(key, v) }), t)))];
         const sw = (t, k, dis) => h('label.switch', {}, h('input', { type: 'checkbox', checked: o[k], disabled: dis, onchange: e => set(k, e.target.checked) }), t);
         el.replaceChildren(...group('by', 'Color students by', [['diet', 'Diet'], ['mood', 'Mood (waiting too long turns red)'], ['doing', 'What they are doing']], o.colorBy, 'colorBy'),
             ...group('heat', 'Heat map', [[null, 'Off'], ['crowd', 'Where people wait'], ['slow', 'Where people slow down'], ['traffic', 'Footpaths']], o.heat, 'heat'),
-            h('h3', {}, 'Show'), sw(f.image.src ? 'Plan image (off gives a clean map)' : 'Plan image (this floor has none)', 'image', !f.image.src), sw('Station signs', 'signs'), sw('Students', 'people'));
+            h('h3', {}, 'Show'), sw(pic ? 'Plan image (off gives a clean map)' : 'Plan image (this floor has none)', 'image', !pic), sw('Station signs', 'signs'), sw('Students', 'people'));
     },
     saveView() { try { localStorage.setItem('diningSim.view', JSON.stringify(Render.opts)); } catch (e) { /* private window */ } },
     issues() {
         const L = App.issues.filter(i => i.level !== 'info'), b = $('issuesBtn'), err = L.some(i => i.level === 'error'); b.hidden = !App.issues.length; if (b.hidden) { this.closePops(); return; }
-        b.className = 'chip ' + (err ? 'bad' : L.length ? 'warn' : ''); b.replaceChildren(icon(L.length ? 'warn' : 'info'), L.length ? plural(L.length, 'problem') : plural(App.issues.length, 'note')); if (!$('issues').hidden) this.issueMenu($('issues'));
+        b.className = 'chip ' + (err ? 'bad' : L.length ? 'warn' : ''); b.replaceChildren(icon(L.length ? 'warn' : 'info'), h('span', {}, String(L.length || App.issues.length)), h('span.t', {}, L.length === 1 ? 'problem' : L.length ? 'problems' : App.issues.length === 1 ? 'note' : 'notes')); b.setAttribute('aria-label', L.length ? plural(L.length, 'problem') : plural(App.issues.length, 'note')); if (!$('issues').hidden) this.issueMenu($('issues'));
     },
     issueMenu(el) {
-        const order = { error: 0, warn: 1, info: 2 }; el.replaceChildren(h('h3', {}, 'About this layout'), ...App.issues.slice().sort((a, b) => order[a.level] - order[b.level]).map(i => h('button.item', { style: `color:${i.level === 'error' ? 'var(--bad)' : 'inherit'}`, onclick: () => { this.closePops(); if (i.x != null) App.goTo(i.floor, i.x, i.y); else if (i.floor != null) App.setFloor(i.floor); } }, icon(i.level === 'info' ? 'info' : 'warn'), h('span', { style: 'font-weight:500;color:var(--ink)' }, i.msg, i.x != null && h('small', {}, 'Show me')))));
+        const order = { error: 0, warn: 1, info: 2 }; el.replaceChildren(h('h3', {}, 'About this layout'), ...App.issues.slice().sort((a, b) => order[a.level] - order[b.level]).map(i => h('button.item', { style: `color:${i.level === 'error' ? 'var(--bad)' : 'inherit'}`, onclick: () => { this.closePops(); if (i.x != null) App.goTo(i.floor, i.x, i.y); else if (i.floor != null && !Render.all()) App.setFloor(i.floor); } }, icon(i.level === 'info' ? 'info' : 'warn'), h('span', { style: 'font-weight:500;color:var(--ink)' }, i.msg, i.x != null && h('small', {}, 'Show me')))));
     },
     fileMenu(el) {
-        const load = (n, t) => { this.closePops(); Layout.loadPreset(n); App.autoFit = true; App.setFloor(0); Render.fit(); App.undoToast(t); };
+        const load = (n, t) => { this.closePops(); Layout.loadPreset(n); Render.setFloor(0); App.showEverything(); App.undoToast(t); };
         const item = (i, t, sub, run) => h('button.item', { onclick: run }, icon(i), h('span', {}, t, sub && h('small', {}, sub)));
         el.replaceChildren(h('h3', {}, 'This layout'), item('save', 'Save file', 'Keep a copy of the layout, menus and settings', () => { this.closePops(); download(`dining-hall-${stamp()}.json`, Layout.exportJSON(), 'application/json'); App.toast('Saved to your downloads folder.'); }),
-            item('open', 'Open file', 'Load a copy you saved before', () => { this.closePops(); pickFile('.json,application/json', (text, name) => { try { Layout.importJSON(text); App.autoFit = true; App.setFloor(0); Render.fit(); App.undoToast(`Opened ${name}.`); } catch (e) { App.toast(`Could not open ${name}. ${e.message}`); } }); }),
-            h('h3', {}, 'Start from'), item('hall', 'My dining hall', 'One floor, traced from your plan', () => load('commons', 'Loaded My dining hall.')), item('hall', 'Two-floor sample', 'Your hall plus an upstairs we made up. It is only there to show how floors work.', () => load('twoFloor', 'Loaded the two-floor sample. Its upstairs is made up.')),
-            h('p', { style: 'padding:8px;font-size:12.5px;color:var(--ink2)' }, 'Your work is remembered in this browser. Keys: Space plays and pauses, Ctrl+Z undoes, + and - zoom, 0 shows the whole floor.'));
+            item('open', 'Open file', 'Load a copy you saved before', () => { this.closePops(); pickFile('.json,application/json', (text, name) => { try { Layout.importJSON(text); Render.setFloor(0); App.showEverything(); App.undoToast(`Opened ${name}.`); } catch (e) { App.toast(`Could not open ${name}. ${e.message}`); } }); }),
+            h('h3', {}, 'Start from'), item('hall', 'Malkin Sacks Commons', 'Both floors. The first floor is partly an estimate.', () => load('commons', 'Loaded Malkin Sacks Commons.')), item('hall', 'Second floor only', 'Traced from your plan', () => load('secondFloor', 'Loaded the second floor.')),
+            h('p', { style: 'padding:8px;font-size:12.5px;color:var(--ink2)' }, 'Your work is remembered in this browser. Keys: Space plays and pauses, Ctrl+Z undoes, + and - zoom, 0 fits everything on the screen.'));
     }
 };
 const stamp = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -505,8 +526,9 @@ const Input = {
                 if (o.moved) { Render.panBy(p.x - o.px, p.y - o.py); o.px = p.x; o.py = p.y; App.autoFit = false; App.follow = false; App.canvasCursor('grabbing'); } return;
             }
             if (e.pointerType === 'touch' || this.pts.size) return;
-            if (edit()) { Editor.pointerMove && Editor.pointerMove(Render.toWorld(p.x, p.y), e); App.canvasCursor((Editor.cursor && Editor.cursor(Render.toWorld(p.x, p.y))) || 'grab'); App.requestDraw(); } else App.canvasCursor(Render.pick(p.x, p.y, App.scene()) ? 'pointer' : '');
+            if (edit()) { Editor.pointerMove && Editor.pointerMove(Render.toWorld(p.x, p.y), e); App.canvasCursor((Editor.cursor && Editor.cursor(Render.toWorld(p.x, p.y))) || 'grab'); App.requestDraw(); } else { const k = Render.pick(p.x, p.y, App.scene()); App.canvasCursor(k ? 'pointer' : ''); App.hoverOn(k && k.type === 'connector' ? k : null); }
         });
+        c.addEventListener('pointerleave', () => App.hoverOn(null));
         const up = e => {
             const p = at(e), o = this.one; this.pts.delete(e.pointerId); if (this.pts.size < 2) this.pinch = null; if (!o || o.id !== e.pointerId) return; this.one = null;
             if (o.editor || (edit() && o.sent && !o.moved)) { if (e.type === 'pointercancel') Editor.cancel && Editor.cancel(); else Editor.pointerUp && Editor.pointerUp(Render.toWorld(p.x, p.y), e); App.requestDraw(); return; }
@@ -522,7 +544,7 @@ const Input = {
     span() { const [a, b] = [...this.pts.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; },
     tap(p, touch) {
         const e = Render.pick(p.x, p.y, { ...App.scene(), touch }); if (!e) { if (isPhone()) for (const w of Object.keys(Windows.open)) Windows.close(w); return; }
-        Windows.show(e);
+        const at = e.type === 'student' ? { i: e.agent.floor } : e.type === 'connector' ? null : App.findPlace(e.id); if (at && Render.all()) Render.floor = at.i; Windows.show(e);
     },
     key(e) {
         const t = e.target, typing = t.matches && t.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]'), mod = e.ctrlKey || e.metaKey;
@@ -553,8 +575,18 @@ const Windows = {
     },
     place(w, slot) {
         const pos = this.at && this.at[slot], r = w.el.getBoundingClientRect(), pw = parseFloat(getComputedStyle(document.body).getPropertyValue('--panel')) || 0, bar = $('bar').offsetHeight;
-        const x = pos ? pos.x : slot === 'student' ? 12 : innerWidth - pw - r.width - 12, y = pos ? pos.y : slot === 'student' ? Math.max(bar + 170, Math.min($('left').getBoundingClientRect().bottom + 10, innerHeight - r.height - 60)) : bar + 12;
+        let x = pos ? pos.x : slot === 'student' ? 12 : innerWidth - pw - r.width - 12, y = pos ? pos.y : slot === 'student' ? Math.max(bar + 170, Math.min($('left').getBoundingClientRect().bottom + 10, innerHeight - r.height - 60)) : bar + 12;
+        if (!pos && !isPhone()) { // the usual corner, unless that hides what was clicked
+            const see = this.focus(w), others = Object.values(this.open).filter(o => o !== w).map(o => o.el.getBoundingClientRect()), hide = (a, b, q) => see.reduce((n, f) => n + (a < f.x + 14 && a + r.width > f.x - 14 && b < f.y + 14 && b + r.height > f.y - 14 ? q : 0), 0), cost = (a, b) => hide(a, b, 10) + others.reduce((n, o) => n + (a < o.right && a + r.width > o.left && b < o.bottom && b + r.height > o.top ? 6 : 0), 0);
+            if (hide(x, y, 1)) { let best = cost(x, y); const X = innerWidth - pw - r.width - 12, Y = Math.max(bar + 64, innerHeight - r.height - 60); for (const a of [X, 12, X / 2, X - 60]) for (const b of [bar + 12, bar + 64, (bar + 64 + Y) / 2, Y]) { const c = cost(a, b) + (b < bar + 60 && a < X - 1 ? 1 : 0); if (c < best) { best = c; x = a; y = b; } } }
+        }
         w.el.style.left = clamp(x, 4, Math.max(4, innerWidth - r.width - 4)) + 'px'; w.el.style.top = clamp(y, bar + 4, Math.max(bar + 4, innerHeight - 60)) + 'px'; w.el.style.maxHeight = isPhone() ? '' : `calc(100vh - ${Math.round(parseFloat(w.el.style.top)) + 12}px)`;
+    },
+    focus(w) { // page positions of the things this window is about
+        const at = (x, y, i) => { if (!Render.shows(i)) return []; const p = Render.toScreen(x, y, i), c = Render.canvas.getBoundingClientRect(); return [{ x: p.x + c.left, y: p.y + c.top }]; };
+        if (w.type === 'student') return at(w.agent.x, w.agent.y, w.agent.floor);
+        if (w.type === 'connector') { const c = Layout.data.connectors.find(q => q.id === w.id); return c ? c.ends.flatMap(e => at(e.x + e.w / 2, e.y + e.h / 2, Layout.data.floors.findIndex(f => f.id === e.floor))) : []; }
+        const o = App.findPlace(w.id); return o ? at(o.q.x + o.q.w / 2, o.q.y + o.q.h / 2, o.i) : [];
     },
     drag(w, slot) {
         const hd = w.el.firstChild; let d = null; hd.addEventListener('pointerdown', e => { if (e.target.closest('button') || isPhone()) return; const r = w.el.getBoundingClientRect(); d = { x: e.clientX - r.left, y: e.clientY - r.top }; hd.setPointerCapture(e.pointerId); });
@@ -571,7 +603,7 @@ const Windows = {
         const others = a.party.members.filter(m => m !== a);
         w.body.append(h('div', {}, ref.doing = h('div.doing'), h('div', { style: 'color:var(--ink2);font-size:13px' }, DiningEngine.DIET_LABEL[a.diet] + (a.stepFree ? ', uses the elevator' : ''), others.length ? ', here with ' : ', here alone', others.length ? plural(others.length, 'friend') : '')),
             h('div.facts', {}, f('line', 'in this line'), f('wait', 'waiting in all'), f('time', 'inside')),
-            h('div.row', {}, ref.follow = h('button.btn.small', { onclick: () => { App.follow = !App.follow; App.autoFit = false; if (App.follow && Render.view.scale * Render.f().pxPerMeter < 24) { const m = Render.middle(); Render.zoomAt(m.x, m.y, 30 / (Render.view.scale * Render.f().pxPerMeter)); } this.update(); } }, 'Follow'), others.length ? h('button.btn.small', { onclick: () => { const m = a.party.members.filter(q => q.state !== 'gone'), n = m[(m.indexOf(a) + 1) % m.length]; if (n && n !== a) this.show({ type: 'student', id: n.id, agent: n }); else App.toast('The friends have already left.'); } }, 'Next friend') : null),
+            h('div.row', {}, ref.follow = h('button.btn.small', { onclick: () => { App.follow = !App.follow; App.autoFit = false; if (App.follow && Render.cam.s < 24) { const p = Render.agentScreen(a, App.scene()); Render.zoomAt(p.x, p.y, 30 / Render.cam.s); } this.update(); } }, 'Follow'), others.length ? h('button.btn.small', { onclick: () => { const m = a.party.members.filter(q => q.state !== 'gone'), n = m[(m.indexOf(a) + 1) % m.length]; if (n && n !== a) this.show({ type: 'student', id: n.id, agent: n }); else App.toast('The friends have already left.'); } }, 'Next friend') : null),
             h('div', {}, h('h3', {}, 'Thoughts'), ref.th = h('ul.quotes')), h('div', {}, h('h3', {}, 'So far'), ref.log = h('ul.log', { tabindex: '0', 'aria-label': 'What this student has done' })));
         w.tick = () => {
             const gone = a.state === 'gone', T = gone ? (w.end || (w.end = sim.time)) : sim.time, inLine = a.mode === 'line' ? T - a.joinT : a.mode === 'lift' && a.ride ? T - a.ride.t0 : 0; w.dot.style.background = Render.colorOf(a, sim);
@@ -588,23 +620,29 @@ const Windows = {
         const say = w.say || ''; w.say = '';
         w.body.append(ref.warn = h('div.note.gold', { hidden: true }, 'Students cannot reach this station. Check the layout.'), h('div.facts', {}, f('line', 'in line'), f('wait', 'expected wait'), f('served', 'served')), h('div.facts.two', {}, f('busy', 'of the counter busy now'), f('avg', 'average wait so far')),
             h('div', {}, h('h3', {}, 'Line since opening'), ch.el),
-            h('div.row.between', {}, h('div', {}, h('h3', {}, 'Served at once'), h('div.stepper', {}, ref.minus = h('button', { 'aria-label': 'One fewer', onclick: () => set(-1) }, icon('minus')), ref.n = h('output', { 'aria-live': 'polite' }), ref.plus = h('button', { 'aria-label': 'One more', onclick: () => set(1) }, icon('plus')))), h('div', {}, h('h3', {}, 'Station'), ref.open = h('div.seg.light', { role: 'group', 'aria-label': 'Open or closed' }, ...[['Open', true], ['Closed', false]].map(([t, v]) => h('button', { onclick: () => { const q = find(); if (q.open !== v) { App.tried.add(q.id); App.sim.setOpen(q.id, v); } this.changedLive(); } }, t))))),
-            ref.keep = h('div.note.gold', { hidden: true }, h('p', {}, 'This change only lasts until the day restarts. Full-day results leave it out until you keep it.'), h('div.row', { style: 'margin-top:6px' }, h('button.btn.small.primary', { onclick: () => { const q = find(); App.keepLive(q); Layout.changed('layout'); App.undoToast(`Kept. ${q.name} now ${q.open ? 'serves ' + q.spots.length + ' at once' : 'stays closed'} every day.`); } }, 'Keep this change'), h('button.btn.small.link', { onclick: () => { const q = find(); App.sim.setServers(q.id, q.src.servers); App.sim.setOpen(q.id, !q.src.closed); this.changedLive(); } }, 'Put it back'))),
+            h('div.row.between', {}, walks(st0) ? h('div', { style: 'flex:1 1 100%' }, h('h3', {}, 'Self-service'), ref.room = h('p', { style: 'font-size:13px' })) : h('div', {}, h('h3', {}, 'Served at once'), h('div.stepper', {}, ref.minus = h('button', { 'aria-label': 'One fewer', onclick: () => set(-1) }, icon('minus')), ref.n = h('output', { 'aria-live': 'polite' }), ref.plus = h('button', { 'aria-label': 'One more', onclick: () => set(1) }, icon('plus')))), h('div', {}, h('h3', {}, 'Station'), ref.open = h('div.seg.light', { role: 'group', 'aria-label': 'Open or closed' }, ...[['Open', true], ['Closed', false]].map(([t, v]) => h('button', { onclick: () => { const q = find(); if (q.open !== v) { App.tried.add(q.id); App.sim.setOpen(q.id, v); } this.changedLive(); } }, t))))),
+            ref.keep = h('div.note.gold', { hidden: true }, h('p', {}, 'This change only lasts until the day restarts. Full-day results leave it out until you keep it.'), h('div.row', { style: 'margin-top:6px' }, h('button.btn.small.primary', { onclick: () => { const q = find(); App.keepLive(q); Layout.changed('layout'); App.undoToast(`Kept. ${q.name} now ${!q.open ? 'stays closed' : walks(q) ? 'is open' : 'serves ' + q.spots.length + ' at once'} every day.`); } }, 'Keep this change'), h('button.btn.small.link', { onclick: () => { const q = find(); if (!walks(q)) App.sim.setServers(q.id, q.src.servers); App.sim.setOpen(q.id, !q.src.closed); this.changedLive(); } }, 'Put it back'))),
             isFood && h('div', {}, h('h3', {}, 'Menu'), ref.menu = h('ul.plain', { style: 'font-size:13px' }), h('button.btn.link', { onclick: () => { Panel.show('menus'); const q = document.getElementById('menu-' + w.id); if (q) q.scrollIntoView({ block: 'start' }); } }, 'Edit menu')));
         w.tick = () => {
-            const q = find(); if (!q) return; setText(w.title, q.name); w.dot.style.background = q.color; const { n, wait } = App.lineOf(q), on = q.spots.filter(p => p.who).length, mw = q.waits.length ? q.waits.reduce((a, b) => a + b, 0) / q.waits.length : 0;
-            ref.warn.hidden = q.reachable; setText(ref.line, String(n)); setText(ref.wait, q.open ? Render.waitText(wait) : 'Closed'); setText(ref.served, String(q.served)); setText(ref.busy, `${on} of ${q.spots.length}`); setText(ref.avg, q.waits.length ? fmtDur(mw) : '-'); setText(ref.n, String(q.spots.length));
-            ref.busy.nextSibling.textContent = `serving now, ${q.openT ? Math.round(q.busyT / q.openT * 100) : 0}% busy today`; ref.minus.disabled = !q.reachable || q.spots.length < 2; ref.plus.disabled = !q.reachable || q.spots.length >= 20; [...ref.open.children].forEach((b, i) => { b.disabled = !q.reachable; b.setAttribute('aria-pressed', String(q.open === !i)); });
-            ref.keep.hidden = !q.reachable || (q.spots.length === q.src.servers && q.open === !q.src.closed) || (q.spots.length < q.src.servers && w.cap === q.spots.length && q.open === !q.src.closed); if (w.cap == null) w.cap = q.spots.length;
+            const q = find(); if (!q) return; setText(w.title, q.name); w.dot.style.background = q.color; const { n, wait } = App.lineOf(q), on = atCounter(q), mw = q.waits.length ? q.waits.reduce((a, b) => a + b, 0) / q.waits.length : 0;
+            ref.warn.hidden = q.reachable; setText(ref.line, String(n)); setText(ref.wait, q.open ? Render.waitText(wait) : 'Closed'); setText(ref.served, String(q.served)); setText(ref.busy, `${on} of ${q.spots.length}`); setText(ref.avg, q.waits.length ? fmtDur(mw) : '-'); if (ref.room) setText(ref.room, `People serve themselves along the counter: room for ${q.spots.length}.`); else { setText(ref.n, String(q.spots.length)); ref.minus.disabled = !q.reachable || q.spots.length < 2; ref.plus.disabled = !q.reachable || q.spots.length >= 20; }
+            ref.busy.nextSibling.textContent = `${ref.room ? 'at the counter now' : 'serving now'}, ${q.openT ? Math.round(q.busyT / q.openT * 100) : 0}% busy today`; [...ref.open.children].forEach((b, i) => { b.disabled = !q.reachable; b.setAttribute('aria-pressed', String(q.open === !i)); });
+            ref.keep.hidden = !q.reachable || !changed(q) || (q.spots.length < q.src.servers && w.cap === q.spots.length && q.open === !q.src.closed); if (w.cap == null) w.cap = q.spots.length;
             ch.update(App.sim.series.map(p => ({ t: p.t, n: p.lines[q.id] || 0 })), Math.max(App.sim.time, 1800));
             if (ref.menu) { const mk = JSON.stringify(q.menu); if (w.mk !== mk) { w.mk = mk; ref.menu.replaceChildren(...(q.menu.length ? q.menu.map(m => h('li', { style: 'padding:2px 0' }, m.name, h('span', { style: 'color:var(--ink2)' }, ' ' + [m.veg === 'meat' ? 'meat' : m.veg, m.gf && 'gluten-free', m.halal && 'halal'].filter(Boolean).join(', ')))) : [h('li', {}, 'Nothing on the menu, so nobody will come.')])); } }
         };
     },
+    restroom(w) {
+        const find = () => (App.sim.restrooms || []).find(q => q.id === w.id), r0 = find(); if (!r0) return; const ref = {}, f = (k, l) => h('div', {}, ref[k] = h('b', {}, ''), l); w.dot.style.background = Render.C.sign;
+        w.body.append(ref.warn = h('div.note.gold', { hidden: r0.ok }, 'Students cannot get to this door. Check the layout.'), h('div.facts.two', {}, f('n', 'inside now'), f('q', 'waiting'), f('used', 'used so far'), f('avg', 'average wait')), h('p', { style: 'font-size:13px;color:var(--ink2)' }, `${{ men: 'Men\u2019s restroom', women: 'Women\u2019s restroom' }[r0.kind] || 'For everyone'}. Room for ${r0.stalls}. A visit takes about ${fmtDur(r0.mean).replace(' 00 sec', '')}.`),
+            h('div.row', {}, h('button.btn.link', { onclick: () => { Panel.show('setup'); const i = $('sWc'); if (i) { i.scrollIntoView({ block: 'center' }); i.focus({ preventScroll: true }); } } }, 'Change how many students go')));
+        w.tick = () => { const r = find(); if (!r) return; setText(w.title, r.name); setText(ref.n, `${r.inside.length} of ${r.stalls}`); setText(ref.q, String(r.line.members.length)); setText(ref.used, String(r.used)); setText(ref.avg, r.waits.length ? fmtDur(r.waits.reduce((a, b) => a + b, 0) / r.waits.length) : '-'); };
+    },
     connector(w) {
-        const find = () => App.sim.connectors.find(q => q.id === w.id), c0 = find(); if (!c0) return; const lift = c0.kind === 'elevator', ref = {}, f = (k, l) => h('div', {}, ref[k] = h('b', {}, ''), l); w.dot.style.background = '#c3cbc4';
+        const find = () => App.sim.connectors.find(q => q.id === w.id), c0 = find(); if (!c0) return; const lift = c0.kind === 'elevator', ref = {}, f = (k, l) => h('div', {}, ref[k] = h('b', {}, ''), l); w.dot.style.background = Render.letter(w.id).color;
         w.body.append(h('div.facts', {}, f('up', 'went up'), f('down', 'went down'), f('on', lift ? 'riding now' : 'on it now')), h('div.facts', {}, f('q', 'waiting now'), f('avg', 'average wait'), f('max', 'longest wait')), h('p', { style: 'font-size:13px;color:var(--ink2)' }, lift ? `Holds ${c0.capacity} people. One trip takes about ${Math.round(c0.travel)} seconds.` : `Room for ${plural(c0.lanes, 'person')} side by side. Takes about ${Math.round(c0.travel)} seconds.`.replace('persons', 'people'), c0.dir === 'both' ? '' : ` One way, ${c0.dir} only.`),
             h('div.row', {}, ...c0.ends.map(e => h('button.btn.small', { onclick: () => { const L = Layout.data.connectors.find(q => q.id === w.id).ends.find(q => Layout.floorIndex(q.floor) === e.floor); App.goTo(e.floor, L.x + L.w / 2, L.y + L.h / 2); } }, `See ${Layout.data.floors[e.floor].name}`))));
-        w.tick = () => { const c = find(); if (!c) return; setText(w.title, c.name); const mean = c.waits.length ? c.waits.reduce((a, b) => a + b, 0) / c.waits.length : 0; setText(ref.up, String(c.up)); setText(ref.down, String(c.down)); setText(ref.on, String(lift ? c.car.riders.length : c.laneQ.reduce((a, q) => a + q.length, 0))); setText(ref.q, String(lift ? c.lines.reduce((a, l) => a + l.members.length, 0) : App.sim.agents.filter(a => a.via && a.via.conn === c && a.boardT).length)); setText(ref.avg, fmtDur(mean)); setText(ref.max, fmtDur(c.waits.reduce((a, b) => Math.max(a, b), 0))); };
+        w.tick = () => { const c = find(); if (!c) return; setText(w.title, Layout.data.floors.length > 1 ? `${c.name} (${Render.letter(w.id).text})` : c.name); const mean = c.waits.length ? c.waits.reduce((a, b) => a + b, 0) / c.waits.length : 0; setText(ref.up, String(c.up)); setText(ref.down, String(c.down)); setText(ref.on, String(lift ? c.car.riders.length : c.laneQ.reduce((a, q) => a + q.length, 0))); setText(ref.q, String(lift ? c.lines.reduce((a, l) => a + l.members.length, 0) : App.sim.agents.filter(a => a.via && a.via.conn === c && a.boardT).length)); setText(ref.avg, fmtDur(mean)); setText(ref.max, fmtDur(c.waits.reduce((a, b) => Math.max(a, b), 0))); };
     }
 };
 
@@ -639,15 +677,15 @@ const Now = {
         const sim = App.sim, st = sim.stats, r = this.r, n = { walking: 0, waiting: 0, eating: 0 }; for (const a of sim.agents) n[Render.doing(a)]++;
         const food = sim.stations.filter(q => q.kind === 'food'), W = food.reduce((a, q) => a + q.waits.reduce((x, y) => x + y, 0), 0), C = food.reduce((a, q) => a + q.waits.length, 0);
         r.start.hidden = sim.time > 0 || App.playing || !!App.ff; setText(r.wait, String(n.waiting)); r.food.replaceChildren(C ? fmtMin(W / C) : '-', C ? h('small', {}, ' min') : ''); setText(r.fed, String(st.fed)); setText(r.hungry, String(st.hungry)); for (const k in n) setText(r['k_' + k], String(n[k]));
-        this.chart.update(sim.series.map(p => ({ t: p.t, eating: p.seated, waiting: p.waiting, walking: p.walking + p.riding })), Math.max(sim.time, Math.min(App.endTime(), 3600)));
+        this.chart.update(sim.series.map(p => ({ t: p.t, eating: p.seated, waiting: p.waiting, walking: p.walking + p.riding + (p.restroom || 0) })), Math.max(sim.time, Math.min(App.endTime(), 3600)));
         const key = sim.stations.map(q => q.id + q.name + q.color).join(); if (this.key !== key) {
-            this.key = key; const order = { food: 0, drinks: 1, dessert: 2, dish: 3 }, many = Layout.data.floors.length > 1; this.rows = sim.stations.slice().sort((a, b) => order[a.kind] - order[b.kind]).map(q => { const o = { id: q.id, q: h('span.q'), p: h('span.pill') }; o.el = h('button', { title: many ? Layout.data.floors[q.floor].name : null, onclick: () => { App.goStation(q.id); Windows.show({ type: 'station', id: q.id }); } }, h('span.nm', {}, h('span.dot', { style: `background:${q.color}` }), h('span', {}, q.name)), o.q, o.p); return o; });
+            this.key = key; const order = { food: 0, drinks: 1, dessert: 2, dish: 3 }, many = Layout.data.floors.length > 1; this.rows = sim.stations.slice().sort((a, b) => order[a.kind] - order[b.kind]).map(q => { const o = { id: q.id, q: h('span.q'), p: h('span.pill') }; o.el = h('button', { title: many ? Layout.data.floors[q.floor].name : null, onclick: () => { App.goPlace(q.id); Windows.show({ type: 'station', id: q.id }); } }, h('span.nm', {}, h('span.dot', { style: `background:${q.color}` }), h('span', {}, q.name)), o.q, o.p); return o; });
             r.lines.replaceChildren(...(this.rows.length ? this.rows.map(o => o.el) : [h('p', {}, 'This layout has no stations yet.')]));
         }
         const by = new Map(sim.stations.map(q => [q.id, q])); for (const o of this.rows) { const q = by.get(o.id); if (!q) continue; const { wait: w, n: m } = App.lineOf(q), k = Render.status(w, q.open); setText(o.q, m ? m + ' in line' : 'No line'); setText(o.p, q.open ? Render.waitText(w) : 'Closed'); if (o.k !== k) { o.k = k; o.p.className = 'pill ' + k; } }
         let lift = 0, seat = 0; for (const a of sim.agents) if (a.mode === 'lift') lift++; else if (a.state === 'waitSeat') seat++;
         r.also.hidden = !(lift || seat); setText(r.also, 'Also waiting: ' + [lift && `${lift} for the elevator`, seat && `${seat} for a seat`].filter(Boolean).join(', ') + '.');
-        const T = [...sim.thoughts.values()].sort((a, b) => b.n - a.n).slice(0, 6), tk = T.map(t => t.key + t.n).join() + (sim.time > 0); if (this.tk !== tk || !r.th.firstChild) { this.tk = tk; r.th.replaceChildren(...(T.length ? T.map(t => { const id = t.key.slice(t.key.indexOf(':') + 1), go = by.has(id); return h((go ? 'button' : 'div') + '.thought' + (t.tone === 'bad' ? '.bad' : ''), go ? { onclick: () => App.goStation(id) } : {}, h('b', {}, String(t.n)), h('span', {}, t.text)); }) : [h('p', { style: 'color:var(--ink2)' }, sim.time ? 'No complaints so far.' : 'Nobody is here yet.')])); }
+        const T = [...sim.thoughts.values()].sort((a, b) => b.n - a.n).slice(0, 6), tk = T.map(t => t.key + t.n).join() + (sim.time > 0); if (this.tk !== tk || !r.th.firstChild) { this.tk = tk; r.th.replaceChildren(...(T.length ? T.map(t => { const id = t.key.slice(t.key.indexOf(':') + 1), go = by.has(id) || !!App.findPlace(id); return h((go ? 'button' : 'div') + '.thought' + (t.tone === 'bad' ? '.bad' : ''), go ? { onclick: () => App.goPlace(id) } : {}, h('b', {}, String(t.n)), h('span', {}, t.text)); }) : [h('p', { style: 'color:var(--ink2)' }, sim.time ? 'No complaints so far.' : 'Nobody is here yet.')])); }
     }
 };
 
@@ -660,7 +698,7 @@ const Find = {
     update() { if (this.now == null) this.stale(); else if (App.tab === 'find' && this.live !== this.liveKey()) this.render(); },
     liveKey() { return App.sim ? App.liveChanges().map(q => [q.id, q.spots.length, q.open]).join() : ''; },
     liveNote() { // a change tried on the map is not in the saved layout, so a full day would silently ignore it
-        const L = App.sim ? App.liveChanges() : []; if (!L.length) return null; const what = q => !q.open && !q.src.closed ? `${q.name} is closed` : q.open && q.src.closed ? `${q.name} is open` : `${q.name} serves ${q.spots.length} at once`;
+        const L = App.sim ? App.liveChanges() : []; if (!L.length) return null; const what = q => !q.open && !q.src.closed ? `${q.name} is closed` : q.open && q.src.closed ? `${q.name} is open` : walks(q) ? `${q.name} is open` : `${q.name} serves ${q.spots.length} at once`;
         return h('div.note.gold', {}, h('p', {}, `${L.map(what).join(', ')} in today's run only. Full days do not include that yet.`), h('div.row', { style: 'margin-top:6px' }, h('button.btn.small', { onclick: () => { for (const q of L) App.keepLive(q); Layout.changed('layout'); App.undoToast(L.length === 1 ? 'Kept. Full days will include it.' : 'Kept. Full days will include them.'); } }, L.length === 1 ? 'Keep this change' : 'Keep these changes')));
     },
     async work(label, fn) {
@@ -690,7 +728,7 @@ const Find = {
             const go = id => id && stationsOf().some(q => q.id === id);
             const cmp = this.compare(old), first = this.different(); if (first) kids.push(cmp); if (this.fixes) kids.push(this.fixList());
             const F = Lab.findings(R, this.settings), show = this.all ? F : F.slice(0, 5);
-            kids.push(h('div.block', { style: old ? 'opacity:.6' : '' }, head('What we noticed', 'The most serious come first, in red. Pick one to see it on the map.'), ...show.map(f => h((go(f.stationId) ? 'button' : 'div') + '.card.' + f.tone, go(f.stationId) ? { onclick: () => App.goStation(f.stationId) } : {}, icon(f.tone), h('b', {}, f.title), h('p', {}, f.detail))), F.length > 5 && h('div', {}, h('button.btn.small', { onclick: () => { this.all = !this.all; this.render(); } }, this.all ? 'Show fewer' : `Show ${F.length - 5} more`))),
+            kids.push(h('div.block', { style: old ? 'opacity:.6' : '' }, head('What we noticed', 'The most serious come first, in red. Pick one to see it on the map.'), ...show.map(f => h((go(f.stationId) ? 'button' : 'div') + '.card.' + f.tone, go(f.stationId) ? { onclick: () => App.goPlace(f.stationId) } : {}, icon(f.tone), h('b', {}, f.title), h('p', {}, f.detail))), F.length > 5 && h('div', {}, h('button.btn.small', { onclick: () => { this.all = !this.all; this.render(); } }, this.all ? 'Show fewer' : `Show ${F.length - 5} more`))),
                 h('p', { style: 'font-size:12.5px;color:var(--ink2)' }, 'Results come from simulated students and estimated service times. Use them to compare options, not to predict exact numbers.'));
             if (!first) kids.push(cmp); kids.push(this.stationTable(R), this.dietTable(R));
         }
@@ -711,7 +749,7 @@ const Find = {
         box.append(h('div.row', { style: 'flex-wrap:nowrap' }, inp, h('button.btn', { disabled: old || !!this.busy, title: old ? 'Run the day again first' : null, onclick: () => { this.keep(inp.value.trim()); this.render(); App.toast('Saved. New results will be compared with this one.'); } }, 'Save to compare'))); return box;
     },
     stationTable(R) {
-        const many = Layout.data.floors.length > 1; return h('div.block', {}, head('Stations', 'Waits in minutes. Averages of the three days.'), h('div.scroll', {}, h('table', {}, h('thead', {}, h('tr', {}, ...['Station', 'Average wait', '1 in 10 waits over', 'Longest line', 'Time busy', 'Served', 'Skipped'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, ...R.stations.slice().sort((a, b) => b.wait * b.served - a.wait * a.served).map(q => h('tr', {}, h('td', {}, h('button', { onclick: () => App.goStation(q.id), title: many && Layout.data.floors[q.floor] ? Layout.data.floors[q.floor].name : null }, q.name)), ...(q.open ? [fmtMin(q.wait), fmtMin(q.waitP90), Math.round(q.maxLine), Math.round(q.util * 100) + '%', Math.round(q.served), Math.round(q.balked + q.gaveUp)] : ['Closed', '', '', '', '', '']).map(v => h('td', {}, String(v)))))))));
+        const many = Layout.data.floors.length > 1; return h('div.block', {}, head('Stations', 'Waits in minutes. Averages of the three days.'), h('div.scroll', {}, h('table', {}, h('thead', {}, h('tr', {}, ...['Station', 'Average wait', '1 in 10 waits over', 'Longest line', 'Time busy', 'Served', 'Skipped'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, ...R.stations.slice().sort((a, b) => b.wait * b.served - a.wait * a.served).map(q => h('tr', {}, h('td', {}, h('button', { onclick: () => App.goPlace(q.id), title: many && Layout.data.floors[q.floor] ? Layout.data.floors[q.floor].name : null }, q.name)), ...(q.open ? [fmtMin(q.wait), fmtMin(q.waitP90), Math.round(q.maxLine), Math.round(q.util * 100) + '%', Math.round(q.served), Math.round(q.balked + q.gaveUp)] : ['Closed', '', '', '', '', '']).map(v => h('td', {}, String(v)))))))));
     },
     dietTable(R) { return h('div.block', {}, head('By diet'), h('table', {}, h('thead', {}, h('tr', {}, ...['Diet', 'Food stations', 'Got food', 'Left without', 'Average wait'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, ...R.diets.map(d => h('tr', {}, h('td', {}, h('span.key', {}, h('span.dot', { style: `background:${Render.DIET[d.diet]}` }), d.label)), h('td', {}, String(d.choices)), h('td', {}, String(Math.round(d.served))), h('td', {}, d.hungry > 0 && d.hungry < 0.5 ? '<1' : String(Math.round(d.hungry))), h('td', {}, fmtMin(d.wait) + ' min')))))); }
 };
@@ -735,11 +773,15 @@ const Setup = {
             h('div.block', {}, head('Diets', 'How common each diet is. The shares always add up to 100%.'), r.mix = h('div.mix'), r.diets = h('div.block')),
             h('div.block', {}, head('How students behave'),
                 field('sPat', 'Patience', 'How long people stand in line before they look for something else.', 'min', { min: 0.5, max: 120, step: 1 }, ...val('patienceMin', 0.5, 120)), field('sEat1', 'Quickest meal', 'Shortest time at a table.', 'min', { min: 1, max: 180, step: 1 }, ...val('eatMinMin', 0.5, 240)), field('sEat2', 'Longest meal', 'Longest time at a table.', 'min', { min: 1, max: 180, step: 1 }, ...val('eatMaxMin', 0.5, 240)),
-                field('sDec', 'Know what they want', 'Walk straight to a station. The rest look around first.', '%', P, ...pct('pDecisive')), field('sGrp', 'Come with friends', 'Groups of 2 to 4 who sit together.', '%', P, ...pct('pGroup')), field('sDri', 'Get a drink', 'Stop for a drink after their food.', '%', P, ...pct('pDrink')), field('sDes', 'Get dessert', 'Go for dessert after eating.', '%', P, ...pct('pDessert')), field('sSec', 'Go back for seconds', 'Join a food line again.', '%', P, ...pct('pSeconds')), field('sLift', 'Need the elevator', 'Cannot use stairs.', '%', { min: 0, max: 100, step: 1 }, ...pct('pStepFree')),
+                field('sDec', 'Know what they want', 'Walk straight to a station. The rest look around first.', '%', P, ...pct('pDecisive')), field('sGrp', 'Come with friends', 'Groups of 2 to 4 who sit together.', '%', P, ...pct('pGroup')), field('sDri', 'Get a drink', 'Stop for a drink after their food.', '%', P, ...pct('pDrink')), field('sDes', 'Get dessert', 'Go for dessert after eating.', '%', P, ...pct('pDessert')), field('sSec', 'Go back for seconds', 'Join a food line again.', '%', P, ...pct('pSeconds')), this.slider(field, 'sWc', 'Uses the restroom', 'Goes once during the visit.', 'pRestroom'), field('sLift', 'Need the elevator', 'Cannot use stairs.', '%', { min: 0, max: 100, step: 1 }, ...pct('pStepFree')),
                 field('sSpd', 'Walking speed', '1.3 is a normal walk. 1.0 is a stroll.', 'm/s', { min: 0.3, max: 3, step: 0.1 }, ...val('walkSpeed', 0.3, 3))),
             h('div', {}, h('button.btn', { onclick: () => { Layout.settings = Layout.defaultSettings(); Layout.changed('settings'); App.undoToast('Setup is back to the starting values.'); } }, 'Reset all of setup')));
         for (const d of DIETS()) { const id = 'mix-' + d, set = v => { S().dietMix[d] = clamp(v, 0, 1000); if (!DIETS().some(k => S().dietMix[k] > 0)) S().dietMix.omnivore = 1; }, rg = h('input', { type: 'range', min: 0, max: 100, id: id + '-r', 'aria-label': DiningEngine.DIET_LABEL[d] }), nb = num(id, { min: 0, max: 1000, step: 1 }, set), out = h('output'); rg.addEventListener('input', () => { set(+rg.value); this.syncMix(); }); rg.addEventListener('change', () => Layout.changed('settings')); (this.mix = this.mix || []).push({ d, rg, nb, out }); r.diets.append(h('div.diet', {}, h('label.key', { for: id }, h('span.dot', { style: `background:${Render.DIET[d]}` }), DiningEngine.DIET_LABEL[d]), rg, nb, out)); }
         this.dragBars(); this.sync();
+    },
+    slider(field, id, label, help, key) { // a share that is dragged instead of typed
+        const i = h('input', { type: 'range', id, min: 0, max: 100, step: 5 }), o = h('output', { for: id }), get = () => Math.round((Layout.settings[key] || 0) * 100), say = () => setText(o, i.value + '%');
+        i.addEventListener('input', say); i.addEventListener('change', () => { Layout.settings[key] = clamp(+i.value / 100, 0, 1); Layout.changed('settings'); }); this.inputs.push({ i, get, say }); return h('div.field', {}, h('label', { for: id }, label), h('p', {}, help), h('div.ctl', {}, i, o));
     },
     // A number box that never fights the person typing: it is only read when it makes sense.
     wire(i, set) { const read = () => i.value.trim() !== '' && isFinite(+i.value) && +i.value >= 0 ? +i.value : null; i.addEventListener('input', () => i.classList.toggle('odd', read() == null)); i.addEventListener('change', () => { const v = read(); if (v != null) { set(v); Layout.changed('settings'); } i.classList.remove('odd'); this.sync(true); }); i.addEventListener('keydown', e => { if (e.key === 'Enter') i.blur(); }); },
@@ -766,7 +808,7 @@ const Setup = {
         const put = (i, v) => { if (act !== i) i.value = v; }; put(r.total, Math.round(this.total())); put(r.open, String(Math.floor(o / 60)).padStart(2, '0') + ':' + String(o % 60).padStart(2, '0')); put(r.len, s.durationMin); setText(r.closes, `Doors close to new students at ${timeText(o + s.durationMin)}.`);
         const sizes = [...new Set([5, 10, 15, 20, 30, 60, s.binMin])].filter(v => v <= Math.max(s.durationMin, s.binMin)).sort((a, b) => a - b); if (act !== r.size || r.size.options.length !== sizes.length) r.size.replaceChildren(...sizes.map(v => h('option', { value: v, selected: v === s.binMin }, `${v} minutes`))); r.size.value = s.binMin;
         if (r.nums.children.length !== n || this.nk !== o + '/' + s.binMin) { this.nk = o + '/' + s.binMin; r.nums.replaceChildren(...Array.from({ length: n }, (_, i) => { const inp = h('input', { type: 'number', min: 0, step: 1, id: 'bin' + i, inputmode: 'decimal' }); this.wire(inp, v => { Layout.settings.arrivalRates[i] = v / this.width(i); this.capRates(); }); return h('label', {}, timeText(o + i * s.binMin), inp); })); } [...r.nums.children].forEach((l, i) => put(l.lastChild, +this.count(i).toFixed(1)));
-        for (const q of this.inputs) put(q.i, q.get()); this.syncMix();
+        for (const q of this.inputs) { put(q.i, q.get()); if (q.say) q.say(); } this.syncMix();
     }
 };
 
@@ -839,7 +881,7 @@ App.start = function () {
     Layout.init(); if (typeof window.Editor === 'undefined' && typeof Editor === 'undefined') window.Editor = {};
     Render.init($('map')); try { const v = JSON.parse(localStorage.getItem('diningSim.view') || 'null'); if (v) { for (const k of ['image', 'signs', 'people']) if (typeof v[k] === 'boolean') Render.opts[k] = v[k]; if (['diet', 'mood', 'doing'].includes(v.colorBy)) Render.opts.colorBy = v.colorBy; } } catch (e) { /* fresh start */ }
     Render.onImageError = () => this.toast('The plan image could not be loaded. Showing the clean map instead.');
-    this.autoFit = true; UI.init(); Timeline.init(); this.build(); Panel.init(); Input.init(); Layout.on(() => this.onLayout()); try { if (Editor.mount) Editor.mount($('editor')); } catch (e) { console.error(e); }
+    this.autoFit = true; Render.setFloor(0); UI.init(); Timeline.init(); this.build(); Panel.init(); Input.init(); Layout.on(() => this.onLayout()); UI.hallNote(); if (Layout.hallReplaced) this.toast('Your dining hall now has both floors.'); try { if (Editor.mount) Editor.mount($('editor')); } catch (e) { console.error(e); }
     this.layoutPage(); this.refresh(true); addEventListener('resize', () => this.layoutPage()); if (window.ResizeObserver) new ResizeObserver(() => { if (Render.resize()) this.layoutPage(); }).observe($('map'));
     document.addEventListener('visibilitychange', () => { this.last = null; this.owed = 0; }); requestAnimationFrame(t => this.frame(t));
 };

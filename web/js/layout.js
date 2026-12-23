@@ -8,12 +8,17 @@ const Layout = {
 
     data: null, settings: null,
     saveError: null,        // set when the browser refused to autosave
+    // The built-in hall was redrawn in edition 2. Someone who never changed the old one gets the new
+    // one. Anyone who did change it keeps their work, and newHallAvailable is true until they load the
+    // new hall (File menu) or dismissNewHall() is called.
+    // hallReplaced is true on the one visit when the old hall was swapped for the new one.
+    HALL: 2, newHallAvailable: false, hallReplaced: false,
     _listeners: [], _undo: [], _redo: [], _images: new Map(), _last: null,
 
     // ---------- lifecycle ----------
     init() {
         const text = this._get(this.KEY), saved = this._parse(text);
-        this.data = null; this.settings = this.defaultSettings();
+        this.data = null; this.settings = this.defaultSettings(); this.newHallAvailable = this.hallReplaced = false;
         if (saved && saved.layout) try { this.data = this.normalize(saved.layout); this.settings = this.cleanSettings(saved.settings); } catch (e) { this.data = null; }
         if (!this.data) {
             if (text) try { localStorage.setItem(this.KEY + '.damaged', text); } catch (e) { /* no room to keep it */ }
@@ -22,8 +27,11 @@ const Layout = {
             // the version-2 starting layout has been redrawn, so only carry it over if it was changed in any way
             if (this._looksOld(old) && !this._isOldDefault(old)) try { this.data = this.normalize(old); } catch (e) { this.data = null; }
         }
-        if (!this.data) this.data = this.preset('commons');
+        else if (!(saved.hall >= this.HALL)) { if (this._isOldHall(this.data)) { this.data = null; this.hallReplaced = true; } }
+        if (!this.data) { this.data = this.preset('commons'); this.settings = this.ratesFor('commons', this.settings); }
+        else if (!(saved && saved.hall >= this.HALL)) this.newHallAvailable = this._fromHall(this.data);
         this._last = this._snap();
+        if (this.hallReplaced) { this.save(); this.saveError = null; }
         if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('storage', e => { if (e.key === this.KEY && e.newValue) this._follow(e.newValue); });
     },
     // The page is open in another tab and something was changed there. Take it over, as a
@@ -80,7 +88,7 @@ const Layout = {
     save() {
         let full = false; this.saveError = null;
         const put = (layout, noPicture) => {
-            try { localStorage.setItem(this.KEY, JSON.stringify({ layout, settings: this.settings, noPicture })); return true; }
+            try { localStorage.setItem(this.KEY, JSON.stringify({ layout, settings: this.settings, noPicture, hall: this.newHallAvailable ? this.HALL - 1 : this.HALL })); return true; }
             catch (e) { full = full || /quota/i.test(e && e.name || ''); return false; }
         };
         if (put(this.data)) return true;
@@ -105,8 +113,17 @@ const Layout = {
         this.data = data; this.settings = settings;
         this.changed();
     },
-    preset(name) { return this.normalize(name === 'twoFloor' ? DefaultLayouts.twoFloor() : DefaultLayouts.commons()); },
-    loadPreset(name) { this.data = this.preset(name); this.changed(); },
+    // 'commons' = the whole building, 'secondFloor' = only the floor traced from the plan
+    preset(name) { return this.normalize(name === 'secondFloor' && DefaultLayouts.secondFloorOnly ? DefaultLayouts.secondFloorOnly() : DefaultLayouts.commons()); },
+    loadPreset(name) { this.data = this.preset(name); this.settings = this.ratesFor(name, this.settings); this.newHallAvailable = false; this.changed(); },
+    // The whole building gets twice the crowd of the one floor. Only numbers nobody has touched are changed.
+    ratesFor(name, s) {
+        const d = this.defaultSettings(), one = d.arrivalRates, two = one.map(v => v * 2), is = r => JSON.stringify(r) === JSON.stringify(s.arrivalRates);
+        return s.binMin === d.binMin && (is(one) || is(two)) ? { ...s, arrivalRates: name === 'secondFloor' ? one : two } : s;
+    },
+    // What "back to the defaults" means for the layout on screen.
+    startSettings() { return this.ratesFor(['fl-first', 'fl-main'].every(id => this.floor(id)) ? 'commons' : 'secondFloor', this.defaultSettings()); },
+    dismissNewHall() { if (this.newHallAvailable) { this.newHallAvailable = false; this.save(); } },
 
     // ---------- settings ----------
     defaultSettings() { return JSON.parse(JSON.stringify(DiningEngine.DEFAULT_SETTINGS)); },
@@ -167,6 +184,7 @@ const Layout = {
                     id: id(s, 'st'), name: text(s.name, 'Station'), color: color(s.color),
                     kind: ['food', 'drinks', 'dessert', 'dish'].includes(s.kind) ? s.kind : yes(s.isDishReturn) ? 'dish' : yes(s.isDessert) ? 'dessert' : /drink|coffee|beverage/i.test(s.name || '') ? 'drinks' : 'food',
                     ...rect(s), servers: Math.round(N(s.servers, 1, 1, 20)),
+                    style: s.style === 'walkalong' ? 'walkalong' : 'counter', startEnd: ['left', 'right'].includes(s.startEnd) ? s.startEnd : 'auto',
                     serviceMean: N(s.serviceMean, 45, 1, 3600), serviceSd: N(s.serviceSd, 12, 0, 3600), closed: yes(s.closed),
                     queue: list(s.queue).map(pt),
                     menu: list(s.menu).map(m => ({ name: text(m.name, 'Item'), veg: ['vegan', 'vegetarian', 'meat'].includes(m.veg) ? m.veg : 'meat', gf: yes(m.gf), halal: yes(m.halal), pop: N(m.pop, 1, 0.1, 10) }))
@@ -177,7 +195,12 @@ const Layout = {
                     return o;
                 }),
                 entrances: list(f.entrances).map(e => ({ id: id(e, 'in'), name: text(e.name, 'Entrance'), ...pt(e), weight: N(e.weight, 1, 0, 1e6) })),
-                exits: list(f.exits).map(e => ({ id: id(e, 'out'), name: text(e.name, 'Exit'), ...pt(e) }))
+                exits: list(f.exits).map(e => ({ id: id(e, 'out'), name: text(e.name, 'Exit'), ...pt(e) })),
+                restrooms: list(f.restrooms).map(r => ({
+                    id: id(r, 'wc'), name: text(r.name, 'Restroom'), kind: ['men', 'women'].includes(r.kind) ? r.kind : 'all', ...rect(r),
+                    side: ['n', 'e', 's', 'w'].includes(r.side) ? r.side : 's', doorAt: N(r.doorAt, 0.5, 0, 1),
+                    stalls: Math.round(N(r.stalls, 4, 1, 100)), meanSec: N(r.meanSec, this.RESTROOM_SEC, 5, 3600)
+                }))
             });
         });
         const at0 = new Map(out.floors.map((f, i) => [f.id, i]));
@@ -188,6 +211,7 @@ const Layout = {
             if (at0.get(ends[0].floor) > at0.get(ends[1].floor)) { ends.reverse(); dir = { up: 'down', down: 'up' }[dir] || 'both'; }     // always [lower, upper]
             out.connectors.push({ id: id(c, 'cn'), kind: lift ? 'elevator' : 'stairs', name: text(c.name, lift ? 'Elevator' : 'Stairs'), dir,
                 travelSec: N(c.travelSec, 0, 0, 600), capacity: Math.round(N(c.capacity, 8, 1, 40)), ends });
+            const appeal = N(c.appeal, 1, 0.5, 2); if (appeal !== 1) out.connectors[out.connectors.length - 1].appeal = appeal;     // how noticeable they are; 1 = ordinary
         }
         for (const f of out.floors) for (const s of f.stations) if (s.queue.length < 2) s.queue = this.defaultQueue(f, s);
         return out;
@@ -198,6 +222,14 @@ const Layout = {
         const s = JSON.stringify(d, (k, v) => k === 'id' || k === 'opacity' || k === 'visible' ? undefined : typeof v === 'number' ? Math.round(v * 10) / 10 : v);
         return this._hash(s) === 252952617;
     },
+    // Is this (normalized) exactly one of the two built-in layouts of edition 1? How the picture is
+    // shown does not count. Fields that edition 1 did not have are left out while they say nothing.
+    _isOldHall(d) {
+        const quiet = { style: 'counter', startEnd: 'auto' };
+        const s = JSON.stringify(d, (k, v) => k === 'opacity' || k === 'visible' || quiet[k] === v && v || k === 'restrooms' && Array.isArray(v) && !v.length ? undefined : typeof v === 'number' ? Math.round(v * 10) / 10 : v);
+        return [837407671, 3789642287].includes(this._hash(s));
+    },
+    _fromHall(d) { return d.floors.some(f => /assets\/floorplan\.png$/.test(f.image.src) || f.stations.some(s => s.id === 'st-grill')); },
 
     // ---------- floors ----------
     floor(id) { return this.data.floors.find(f => f.id === id) || null; },
@@ -209,7 +241,7 @@ const Layout = {
         const f = { id: this.uid('floor'), name: name || (F.length === 1 ? 'Second floor' : 'Floor ' + (at + 1)), width: b.width, height: b.height, pxPerMeter: b.pxPerMeter,
             image: { src: '', opacity: 0.85, visible: true },
             walls: [{ id: this.uid('wall'), kind: 'line', thick: Math.round(0.25 * m), pts: [{ x: i, y: i }, { x: W, y: i }, { x: W, y: H }, { x: i, y: H }, { x: i, y: i }] }],
-            stations: [], tables: [], entrances: [], exits: [] };
+            stations: [], tables: [], entrances: [], exits: [], restrooms: [] };
         F.splice(at, 0, f);
         return f;
     },
@@ -220,18 +252,54 @@ const Layout = {
         return true;
     },
 
+    // ---------- counters and their lines (pixels) ----------
+    SIDES: { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] },
+    // Which side of a counter the front of the line stands at, in the counter's own frame.
+    frontSide(s) {
+        const b = DiningEngine.boxOf(s, 1), dx = s.queue[0].x - b.cx, dy = s.queue[0].y - b.cy, x = dx * b.ux + dy * b.uy, y = dy * b.ux - dx * b.uy;
+        return [[y - b.hh, 's'], [-y - b.hh, 'n'], [x - b.hw, 'e'], [-x - b.hw, 'w']].sort((p, q) => q[0] - p[0])[0][1];
+    },
+    // A walk-along counter: the side people walk on, the end where they start, and the spots that
+    // follow from it. P(along, out) is a point `along` from the middle towards the start end and
+    // `out` in front of the edge. `end` overrides the station's own choice.
+    walkOf(f, s, end) {
+        const m = f.pxPerMeter, b = DiningEngine.boxOf(s, 1), wide = b.hw >= b.hh, half = wide ? b.hw : b.hh, edge = wide ? b.hh : b.hw;
+        const Q = s.queue.map(p => { const dx = p.x - b.cx, dy = p.y - b.cy, x = dx * b.ux + dy * b.uy, y = dy * b.ux - dx * b.uy; return { x, y, out: wide ? y : x }; });
+        // one of the two long sides: the one the line is on (the same rule as in the engine)
+        const q = Q.find(q => Math.abs(q.out) > edge - 0.1 * m) || Q.find(q => Math.abs(q.out) > 0.05 * m), side = q && q.out < 0 ? (wide ? 'n' : 'w') : (wide ? 's' : 'e');
+        const n = this.SIDES[side], L = [-n[1], n[0]];     // L: to the left when facing the counter
+        if (!end) end = s.startEnd === 'left' || s.startEnd === 'right' ? s.startEnd : Q[0].x * L[0] + Q[0].y * L[1] >= 0 ? 'left' : 'right';
+        const k = end === 'left' ? 1 : -1, P = (along, out) => DiningEngine.boxPoint(b, L[0] * k * along + n[0] * (edge + out), L[1] * k * along + n[1] * (edge + out)), in1 = half - Math.min(half, 0.25 * m);
+        return { side, end, half, P, endDir: { left: L, right: [-L[0], -L[1]] }, front: P(in1, m), start: P(in1, 0.42 * m), stop: P(-in1, 0.42 * m), len: 2 * half / m };
+    },
+    // A line that leads to the end where people start: straight out from it (how 0) or straight on past it (1).
+    walkLine(f, s, side, end, how) {
+        const m = f.pxPerMeter, b = DiningEngine.boxOf(s, 1), n = this.SIDES[side], w = this.walkOf(f, { ...s, queue: [DiningEngine.boxPoint(b, n[0] * (b.hw + m), n[1] * (b.hh + m))] }, end);
+        return [w.front, how ? w.P(w.half + 5.5 * m, m) : w.P(w.half - Math.min(w.half, 0.25 * m), 6 * m)].map(p => ({ x: Math.min(f.width, Math.max(0, p.x)), y: Math.min(f.height, Math.max(0, p.y)) }));
+    },
+
     // ---------- factories (pixels) ----------
     defaultQueue(f, s) { // out from the middle of the counter's lower edge
         const m = f.pxPerMeter, p = DiningEngine.boxOf(s, 1), a = DiningEngine.boxPoint(p, 0, p.hh + 1.1 * m), b = DiningEngine.boxPoint(p, 0, p.hh + 6 * m);
         return [a, b];
     },
     makeStation(f, r, props) {
-        const s = { id: this.uid('st'), name: 'New station', color: '#4fc3f7', kind: 'food', x: r.x, y: r.y, w: r.w, h: r.h, rot: 0, servers: 1, serviceMean: 45, serviceSd: 12, closed: false, queue: [],
+        const s = { id: this.uid('st'), name: 'New station', color: '#4fc3f7', kind: 'food', x: r.x, y: r.y, w: r.w, h: r.h, rot: 0, servers: 1, style: 'counter', startEnd: 'auto', serviceMean: 45, serviceSd: 12, closed: false, queue: [],
             menu: [{ name: 'Daily special', veg: 'meat', gf: false, halal: false, pop: 2 }, { name: 'Vegan option', veg: 'vegan', gf: true, halal: true, pop: 1 }], ...props };
         if (!s.queue.length) s.queue = this.defaultQueue(f, s);
         return s;
     },
     makeTable(r, props) { return { id: this.uid('tb'), x: r.x, y: r.y, w: r.w, h: r.h, rot: 0, shape: 'rect', seats: 0, ...props }; },
+    // A room with a door in the middle of `side`. The name follows from who it is for.
+    RESTROOM_SEC: 150,
+    restroomName(kind) {
+        const word = { men: 'Men\'s restroom', women: 'Women\'s restroom' }[kind] || 'Restroom', used = new Set(this.data.floors.flatMap(f => f.restrooms.map(r => r.name)));
+        let n = 2, name = word; while (used.has(name)) name = word + ' ' + n++; return name;
+    },
+    makeRestroom(r, side, props) {
+        const kind = props && props.kind || 'all';
+        return { id: this.uid('wc'), name: this.restroomName(kind), kind, x: r.x, y: r.y, w: r.w, h: r.h, rot: 0, side: side || 's', doorAt: 0.5, stalls: 4, meanSec: this.RESTROOM_SEC, ...props };
+    },
     makeWall(r) { return { id: this.uid('wall'), kind: 'rect', x: r.x, y: r.y, w: r.w, h: r.h, rot: 0 }; },
     makeWallLine(pts, thick) { return { id: this.uid('wall'), kind: 'line', pts, thick }; },
     // Connector drawn on one floor; the other end starts at the same physical spot.

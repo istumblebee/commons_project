@@ -40,6 +40,7 @@ layout = {
   connectors: [ {id, kind:'stairs'|'elevator', name, dir:'both'|'up'|'down',
                  travelSec,             // 0 = automatic
                  capacity,              // elevator car size
+                 appeal,                // default 1; above 1 = more noticeable, so more people choose it
                  ends: [ {floor:<floor id>, x,y,w,h, side}, {…} ] } ]   // [lower, upper]
 }
 ```
@@ -52,6 +53,9 @@ layout = {
 - A connector end is a rectangle people cannot walk across. They get on and off
   at the edge named by `side` (`'n' | 'e' | 's' | 'w'`). Floor must be clear for
   about 1 m outside that edge.
+- Between floors, students compare whole routes. Each one sees every connector's route as 0.8 to
+  1.25 times its real length (fixed for the visit), divided by `appeal`, so near-ties split. Nobody
+  goes more than about 40% out of their way, and nobody changes stairs half way there without need.
 - The first person in line stands at `queue[0]`. When a serving spot frees up they
   step to the counter. Serving spots are spread along the counter edge nearest
   `queue[0]` (a lone server stands
@@ -92,3 +96,32 @@ App calls `Editor.enter()`, `Editor.exit()`, `Editor.pointerDown(p, ev)`,
 `pointerDown` returns `true` if the editor uses the drag; `false` lets App pan instead.
 `Editor.cancel()` abandons a drag (used when a second finger lands).
 `Editor.cursor(p)` returns a CSS cursor. `Editor.addFloor()` runs the add-a-floor flow.
+
+## Additions: walk-along counters, restrooms, boxed-in chairs, all floors at once
+
+**Walk-along counters** (salad bars). `station.style: 'counter' | 'walkalong'` (default
+`'counter'`) and `station.startEnd: 'auto' | 'left' | 'right'` (default `'auto'`): the end where
+people start, as seen by a customer facing the counter. `'auto'` is the end nearest `queue[0]`.
+Customers step up at the start end, shuffle along the counter edge that faces the line, pause at
+a few places, never overtake, and leave at the far end. `serviceMean`/`serviceSd` are the
+seconds one person takes end to end with nobody in the way. `servers` is ignored; as many
+people fit as the counter is long. `queue[0]` belongs about 0.7-1.2 m before the start end.
+
+**Restrooms.** `floor.restrooms: [{id, name, kind:'men'|'women'|'all', x, y, w, h, rot, side,
+doorAt, stalls, meanSec}]`. The rectangle is solid. The door is on the edge named by `side`
+(same meaning as for connectors, before rotation), at fraction `doorAt` (0-1, default 0.5)
+along that edge from its left/top corner. `stalls` people fit inside; others line up outside.
+`settings.pRestroom` (default 0.15) is the chance that a student goes once during a visit.
+Someone inside has `mode:'inside'`, `state:'restroom'` and is not drawn; the count is
+`sim.restrooms[i].inside.length`, the line `sim.restrooms[i].line.members`.
+`report().restrooms: [{id,name,kind,floor,used,wait,waitMax,maxLine}]`.
+
+**Boxed-in chairs.** A chair that cannot be reached on foot but has reachable floor nearby, with
+only other chairs in between, is reached by sliding in from there (as in a booth). A slide
+never crosses a table, counter or wall. Only chairs with no such way in are reported lost.
+
+**All floors at once.** `Render.showAll` (default true when there is more than one floor) draws
+every floor at the same metre scale, side by side or stacked, whichever fits the window better.
+`Render.toWorld(sx, sy)` returns `{x, y, floor}` in that floor's layout px.
+`Render.toScreen(x, y, floor)` takes an optional floor index. Editing works on one floor at a
+time: entering the editor focuses `Render.floor`.

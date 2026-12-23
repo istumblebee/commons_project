@@ -78,6 +78,8 @@ const Lab = {
             o.bins = Array.from({ length: bins }, (_, b) => { const have = reports.map(r => r.stations[i].bins[b]).filter(Boolean), m = k => have.reduce((a, x) => a + x[k], 0) / Math.max(1, have.length); return { util: m('util'), line: m('line'), served: m('served') }; });
             return o;
         });
+        const wc = (r, id) => (r.restrooms || []).find(q => q.id === id) || { used: 0, wait: 0, waitMax: 0, maxLine: 0 };
+        out.restrooms = (first.restrooms || []).map(q => ({ ...q, used: avg(r => wc(r, q.id).used), maxLine: avg(r => wc(r, q.id).maxLine), gaveUp: avg(r => wc(r, q.id).gaveUp || 0), wait: by(r => wc(r, q.id).wait, r => wc(r, q.id).used), waitMax: Math.max(...reports.map(r => wc(r, q.id).waitMax)) }));
         out.connectors = first.connectors.map((c, i) => { const o = { ...c }; for (const k of ['up', 'down']) o[k] = avg(r => r.connectors[i][k]); o.wait = by(r => r.connectors[i].wait, r => r.connectors[i].up + r.connectors[i].down); o.waitMax = Math.max(...reports.map(r => r.connectors[i].waitMax)); return o; });
         out.diets = first.diets.map((d, i) => { const o = { ...d }; for (const k of ['served', 'hungry']) o[k] = avg(r => r.diets[i][k]); o.wait = by(r => r.diets[i].wait, r => r.diets[i].served); return o; });
         return out;
@@ -90,15 +92,50 @@ const Lab = {
         const edit = fn => { const l = clone(); fn(l); return l; };
         const find = (l, id) => { for (const f of l.floors) for (const s of f.stations) if (s.id === id) return s; return null; };
         const busy = base.stations.filter(s => s.open && s.served > 0).sort((a, b) => b.wait * b.served - a.wait * a.served);
+        const faster = s => { const walk = this.walks(s); return { id: 'fast:' + s.id, stationId: s.id, title: walk ? `Get people along ${this.named(base, s)} 25% faster` : `Speed up ${this.named(base, s)} by 25%`, note: walk ? 'fewer things to stop for, tongs at every dish' : 'prep ahead, simpler menu',
+            layout: edit(l => { const o = find(l, s.id); o.serviceMean *= 0.75; if (walk) o.serviceSd *= 0.75; }) }; };
         for (const s of busy.slice(0, 5)) {
+            if (this.walks(s)) { // more servers make no difference here
+                if (s.wait * s.served < 60) continue;
+                const l = this.bothSides(clone(), s.id); if (l) list.push({ id: 'side:' + s.id, stationId: s.id, title: `Serve ${this.named(base, s)} from both sides`, note: 'a second line along the other side of the same counter', layout: l });
+                list.push(faster(s)); continue;
+            }
             if (s.wait * s.served < 60 || s.servers >= 20 || find(layout, s.id).servers > s.servers) continue;     // more do not fit along the counter
-            list.push({ id: 'srv:' + s.id, stationId: s.id, title: `One more server at ${s.name}`, note: `${s.servers} → ${s.servers + 1} at a time`, layout: edit(l => { find(l, s.id).servers = s.servers + 1; }) });
+            list.push({ id: 'srv:' + s.id, stationId: s.id, title: `One more server at ${this.named(base, s)}`, note: `${s.servers} → ${s.servers + 1} at a time`, layout: edit(l => { find(l, s.id).servers = s.servers + 1; }) });
         }
         const top = busy.filter(s => s.kind === 'food')[0];
-        if (top) list.push({ id: 'fast:' + top.id, stationId: top.id, title: `Speed up ${top.name} by 25%`, note: 'prep ahead, simpler menu', layout: edit(l => { const s = find(l, top.id); s.serviceMean *= 0.75; }) });
+        if (top && !list.some(i => i.id === 'fast:' + top.id)) list.push(faster(top));
         if (base.seatWaiters + base.toGo > base.fed * 0.02) list.push({ id: 'turn', title: 'Free tables sooner', note: 'everyone spends 20% less time at the table', settings: s => ({ ...s, eatMinMin: s.eatMinMin * 0.8, eatMaxMin: s.eatMaxMin * 0.8 }) });
         list.push({ id: 'flat', title: 'Spread out the rush', note: 'same students, flatter arrivals (staggered classes, off-peak deals)', settings: s => this.flatter(s, 0.35) });
         return list;
+    },
+    walks: s => s.style === 'walkalong',
+    // The name of a station or restroom, with its floor when another floor has something similar.
+    named(r, q) {
+        const F = r.floors || [], f = F[q.floor]; if (F.length < 2 || !f) return q.name;
+        const words = n => (String(n).toLowerCase().match(/[a-z]{4,}/g) || []).filter(w => !['floor', 'left', 'right', 'north', 'south', 'east', 'west', 'side', 'other', 'station'].includes(w)), mine = words(q.name);
+        const floor = f.name.replace(/\s*\(.*\)\s*$/, '') || f.name; if (q.name.toLowerCase().includes(floor.toLowerCase())) return q.name;
+        if (![...r.stations, ...(r.restrooms || [])].some(o => o.floor !== q.floor && words(o.name).some(w => mine.includes(w)))) return q.name;
+        return `${q.name} on ${/^(ground|main|first|second|third|upper|lower|top) floor$/i.test(floor) ? 'the ' + floor.toLowerCase() : floor}`;
+    },
+    // The same counter again with its line on the other side. null when there is no room there.
+    bothSides(layout, id) {
+        const f = layout.floors.find(f => f.stations.some(s => s.id === id)), s = f.stations.find(q => q.id === id), w = Layout.walkOf(f, s), side = { n: 's', s: 'n', e: 'w', w: 'e' }[w.side], swap = { left: 'right', right: 'left' };
+        const key = q => q.code + '|' + q.ref + '|' + q.msg, name = s.name + ' (other side)'; let was = null;
+        if (f.stations.some(q => q.name === name)) return null;     // done already
+        // a quick look before the slow check: is there floor where they would walk and line up?
+        const m = f.pxPerMeter, boxes = [...f.walls.filter(w => !w.pts), ...f.stations, ...f.tables, ...(f.restrooms || []), ...(layout.connectors || []).flatMap(c => c.ends.filter(e => e.floor === f.id))].map(o => DiningEngine.boxOf(o, 1)), lines = f.walls.filter(w => w.pts);
+        const near = (a, b, p) => { const dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t); };
+        const free = p => p.x > 0.2 * m && p.y > 0.2 * m && p.x < f.width - 0.2 * m && p.y < f.height - 0.2 * m && !boxes.some(b => DiningEngine.sdBox(b, p.x, p.y) < 0.2 * m) && !lines.some(w => w.pts.some((q, i) => i && near(w.pts[i - 1], q, p) < w.thick / 2 + 0.2 * m));
+        const open = (a, b, share) => { const n = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (0.2 * m)) || 1; for (let i = 0; i <= n * share; i++) if (!free({ x: a.x + (b.x - a.x) * i / n, y: a.y + (b.y - a.y) * i / n })) return false; return true; };
+        const two = { ...JSON.parse(JSON.stringify(s)), id: id + '-b', name }; f.stations.push(two);
+        for (const end of [swap[w.end], w.end]) for (const how of [0, 1]) { // first choice: start at the same end of the room
+            two.startEnd = end; two.queue = Layout.walkLine(f, s, side, end, how);
+            const lane = Layout.walkOf(f, two); if (!open(lane.start, lane.stop, 1) || !open(two.queue[0], two.queue[1], 0.6)) continue;
+            if (!was) { f.stations.pop(); was = new Set(DiningEngine.validate(layout).map(key)); f.stations.push(two); }
+            if (!DiningEngine.validate(layout).some(q => q.level !== 'info' && !was.has(key(q)))) return layout;
+        }
+        return null;
     },
     // Move every bar of the arrivals chart part of the way to the average. The total stays the same.
     flatter(s, k) {
@@ -151,14 +188,15 @@ const Lab = {
             const main = runs.sort((a, b) => b[1] - b[0] - a[1] + a[0]).slice(0, 2).sort((a, b) => a[0] - b[0]);
             return main.map(([a, b]) => `between ${this.clock(settings, a * 900)} and ${this.clock(settings, Math.min(b * 900, Math.max(r.time, a * 900 + 60)))}`).join(', and again ');
         };
-        for (const s of r.stations) {
+        for (const s0 of r.stations) {
+            const s = { ...s0, name: this.named(r, s0) };
             if (s.open && s.kind !== 'dish' && r.fed > 50 && s.served < Math.max(1, r.fed * 0.005)) {
                 const why = s.kind === 'dessert' && settings.pDessert === 0 ? 'Setup says that no student gets dessert.' : s.kind === 'drinks' && settings.pDrink === 0 ? 'Setup says that no student gets a drink.' : 'It may be too far from where people walk, or its menu suits few students.';
                 add(8, 'info', `${some(s.served) ? 'Almost nobody' : 'Nobody'} uses ${s.name}`, why, s.id); continue;
             }
             // even a counter that never rests is empty now and then while the next person steps up
             const when = slots(s, b => b.util > 0.75 && b.line > 2);
-            if (when && s.wait > 90) add(s.wait * s.served / 60, s.waitP90 > 480 ? 'bad' : 'warn', `${s.name} can't keep up`, `Its ${s.servers === 1 ? 'one server is' : s.servers + ' serving spots are'} flat out ${when}. Average wait ${this.mins(s.wait)}; one in ten waits over ${this.mins(s.waitP90)}. Longest line: ${Math.round(s.maxLine)} people.`, s.id);
+            if (when && s.wait > 90) add(s.wait * s.served / 60, s.waitP90 > 480 ? 'bad' : 'warn', `${s.name} can't keep up`, (this.walks(s) ? `It is full of people serving themselves ${when}.` : `Its ${s.servers === 1 ? 'one server is' : s.servers + ' serving spots are'} flat out ${when}.`) + ` Average wait ${this.mins(s.wait)}; one in ten waits over ${this.mins(s.waitP90)}. Longest line: ${Math.round(s.maxLine)} people.`, s.id);
             else if (s.waitP90 > 300) add(s.wait * s.served / 60, 'warn', `${s.name} gets a line in bursts`, `One in ten waits over ${this.mins(s.waitP90)}, but the average wait is ${this.mins(s.wait)}.`, s.id);
             const skips = Math.round(s.balked + s.gaveUp);
             if (skips >= Math.max(3, s.served * 0.05)) add(skips * 2, 'warn', `Students skipped ${s.name} ${skips} times`, 'They saw the line, or stood in it for a while, and decided against it.', s.id);
@@ -187,6 +225,7 @@ const Lab = {
             add(15, 'info', `${f.name}: ${some(f.sat) ? 'hardly anyone' : 'nobody'} sits there`, `It has ${pct(f.seats / r.seats)} of the seats, but ${some(f.sat) ? `only ${pct(f.sat / sat)} of the times a student sat down were there` : 'no student sat down there'}.` + (free ? ` ${free}: at the busiest moment ${Math.round(r.peakSeated)} of ${r.seats} seats in the whole hall were in use.` : ''));
         });
         for (const c of r.connectors) if (c.up + c.down >= 5 && c.wait > (c.kind === 'elevator' ? 60 : 4)) add(c.wait * (c.up + c.down) / 60 + 10, 'warn', `${c.name} is a pinch point`, `People wait ${this.mins(c.wait)} on average to use it, up to ${this.mins(c.waitMax)}.`);
+        for (const q of r.restrooms || []) if (q.used >= 5 && (q.wait > 90 || q.maxLine >= 8)) add(q.wait * q.used / 60 + 5, 'warn', `${this.named(r, q)} gets a long line`, `${per(q.used)} went there and waited ${this.mins(q.wait)} on average, up to ${this.mins(q.waitMax)}. Longest line: ${Math.round(q.maxLine)} ${Math.round(q.maxLine) === 1 ? 'person' : 'people'}.` + (some(q.gaveUp || 0) ? ` ${per(q.gaveUp)} gave up waiting.` : ''));
         if (some(r.forced)) add(r.forced * 30, grade(r.forced), `${per(r.forced)} got stuck`, 'They could not find a way out, or were still inside an hour and a half after closing. Check the layout warnings.');
         if (!out.some(f => f.tone === 'bad' || f.tone === 'warn')) add(20, 'good', 'No real bottlenecks', `Average food line: ${this.mins(r.foodWait)}. ${r.hungry ? 'Hardly anybody' : 'Nobody'} left hungry.`);
         const rank = { bad: 0, warn: 1, good: 2, info: 3 };

@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const { DiningEngine } = require('../web/js/engine.js'), { DefaultLayouts } = require('../web/js/default-layout.js');
 Object.assign(globalThis, { DiningEngine, DefaultLayouts });
-const { Layout } = require('../web/js/layout.js'), { Lab } = require('../web/js/lab.js');
+const { Layout } = require('../web/js/layout.js'); globalThis.Layout = Layout; const { Lab } = require('../web/js/lab.js');
 const { smallRoom, stackedRooms } = require('./helpers.js');
 
 const copy = o => JSON.parse(JSON.stringify(o));
@@ -66,6 +66,131 @@ test('version 2: the old starting layout is recognised, but one renamed dish mak
     }
 });
 
+// [one floor, two floors]: the built-in halls of edition 1 exactly as they were saved, zipped
+const OLD_HALLS = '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';
+const oldHalls = () => JSON.parse(require('node:zlib').inflateSync(Buffer.from(OLD_HALLS, 'base64')));
+test('an unedited old built-in hall is replaced by the new one; an edited one is kept, and the new one is offered', () => {
+    const KEY = 'diningSim.v3', now = JSON.stringify(Layout.preset('commons')), put = (layout, more) => storage({ [KEY]: JSON.stringify({ layout, settings: { patienceMin: 7 }, ...more }) });
+    for (const old of oldHalls()) {
+        const st0 = put(old), L = open(st0); assert.equal(JSON.stringify(L.data), now); assert.equal(L.hallReplaced, true); assert.equal(L.newHallAvailable, false); assert.equal(L.settings.patienceMin, 7); assert.equal(L.canUndo(), false); assert.equal(open(st0).hallReplaced, false); assert.equal(JSON.stringify(open(st0).data), now);
+        const seen = copy(old); seen.floors[0].image.opacity = 0.2; seen.floors[0].image.visible = false; assert.equal(JSON.stringify(open(put(seen)).data), now);
+        for (const edit of [l => { l.floors[0].name = 'Level 2'; }, l => { l.floors[0].tables[3].x += 1; }, l => { l.floors[0].stations[0].menu.pop(); }, l => { l.floors[0].stations[3].servers = 2; }, l => { l.floors[0].restrooms = [{ x: 1, y: 1, w: 200, h: 200 }]; }]) {
+            const mine = copy(old); edit(mine); const st = put(mine); let M = open(st);
+            assert.deepEqual(M.data.floors[0].tables, Layout.normalize(mine).floors[0].tables); assert.equal(M.data.floors[0].name, mine.floors[0].name); assert.equal(M.newHallAvailable, true, String(edit));
+            M.data.floors[0].tables[0].x = 5; M.changed(); M = open(st); assert.equal(M.newHallAvailable, true); assert.equal(M.data.floors[0].tables[0].x, 5);     // still offered next time
+            const other = open(st); other.dismissNewHall(); assert.equal(other.newHallAvailable, false); assert.equal(open(st).newHallAvailable, false); assert.equal(open(st).data.floors[0].tables[0].x, 5);
+            M.loadPreset('commons'); assert.equal(M.newHallAvailable, false); assert.equal(open(st).newHallAvailable, false); assert.equal(JSON.stringify(open(st).data), now);
+        }
+        assert.equal(open(put(old, { hall: Layout.HALL })).newHallAvailable, false); assert.equal(open(put(old, { hall: Layout.HALL })).data.floors[0].id, 'fl-main');     // opened on purpose from a file
+    }
+    assert.equal(open(put(smallRoom())).newHallAvailable, false);     // somebody's own plan has nothing to do with the hall
+    const v = open(storage({ [V2]: JSON.stringify(v2()) })); assert.equal(v.newHallAvailable, true);     // an edited version-2 hall
+    for (const n of ['commons', 'secondFloor', 'twoFloor', '', undefined]) assert.ok(Layout.preset(n).floors.length);
+    assert.equal(JSON.stringify(Layout.preset('no such name')), now);
+});
+
+test('the whole building starts with twice the crowd, and numbers somebody chose are left alone', () => {
+    const one = Layout.defaultSettings().arrivalRates, two = one.map(v => v * 2), rates = L => L.settings.arrivalRates, KEY = 'diningSim.v3';
+    const L = open(storage({})); assert.deepEqual(rates(L), two); assert.deepEqual(Layout.defaultSettings().arrivalRates, one);
+    const was = L._snap(); L.loadPreset('secondFloor'); assert.deepEqual(rates(L), one); assert.deepEqual(L.startSettings().arrivalRates, one);
+    L.undo(); assert.equal(L._snap(), was); assert.deepEqual(rates(L), two); assert.equal(L.data.floors.length, 2); assert.deepEqual(L.startSettings().arrivalRates, two); L.redo(); assert.deepEqual(rates(L), one); L.loadPreset('commons'); assert.deepEqual(rates(L), two);
+    for (const mine of [one.map((v, i) => i ? v : 3), one.slice(1), two.map(v => v / 4), [5]]) { L.settings.arrivalRates = mine; L.changed('settings'); for (const n of ['secondFloor', 'commons']) { L.loadPreset(n); assert.deepEqual(rates(L), mine); } }
+    L.settings.arrivalRates = one; L.settings.binMin = 30; L.loadPreset('commons'); assert.deepEqual(rates(L), one);     // the same numbers, but for another length of time
+    L.importJSON(JSON.stringify({ layout: DefaultLayouts.commons(), settings: { arrivalRates: one } })); assert.deepEqual(rates(L), one);
+    const start = r => open(storage({ [KEY]: JSON.stringify({ layout: oldHalls()[0], settings: { arrivalRates: r } }) })); assert.deepEqual(rates(start(one)), two); assert.deepEqual(rates(start([4, 4])), [4, 4]);
+    const mine = oldHalls()[0]; mine.floors[0].name = 'Mine'; assert.deepEqual(rates(open(storage({ [KEY]: JSON.stringify({ layout: mine, settings: { arrivalRates: one } }) }))), one);
+});
+
+test('nothing in the built-in halls is lost by cleaning or by saving and loading', () => {
+    const lost = (a, b, at) => { if (a && typeof a === 'object') return Object.keys(a).flatMap(k => b && typeof b === 'object' && k in b ? lost(a[k], b[k], at + '.' + k) : [at + '.' + k + ' is gone']); return a === b ? [] : [`${at}: ${a} became ${b}`]; };
+    for (const make of [DefaultLayouts.commons, DefaultLayouts.secondFloorOnly]) {
+        const raw = make(), clean = Layout.normalize(copy(raw)); assert.deepEqual(lost(raw, clean, '').filter(t => !/capacity: 0 became 1$/.test(t)), []);     // car size, which means nothing for stairs
+        const st = storage({}), L = open(st); L.importJSON(JSON.stringify({ layout: raw })); assert.deepEqual(open(st).data, clean); L.importJSON(L.exportJSON()); assert.deepEqual(L.data, clean);
+    }
+    const kept = v => { const l = copy(DefaultLayouts.commons()); l.connectors[0].appeal = v; return Layout.normalize(l).connectors[0].appeal; };
+    assert.deepEqual([1.25, 1, undefined, 9, 0, 'x'].map(kept), [1.25, undefined, undefined, 2, 0.5, undefined]);
+});
+
+test('walk-along counters and restrooms: kept, cleaned, and filled in for older files', () => {
+    const st = o => ({ x: 100, y: 100, w: 400, h: 50, queue: [{ x: 120, y: 200 }, { x: 120, y: 400 }], ...o }), norm = (s, r) => Layout.normalize({ floors: [{ width: 1000, height: 800, stations: s, restrooms: r }] }).floors[0];
+    let f = norm([st({ style: 'walkalong', startEnd: 'right' }), st(), st({ style: 'buffet', startEnd: 3 })]);
+    assert.deepEqual(f.stations.map(s => s.style + ' ' + s.startEnd), ['walkalong right', 'counter auto', 'counter auto']); assert.deepEqual(f.restrooms, []);
+    f = norm([], [{ id: 'a', name: 'WC', kind: 'women', x: 1, y: 2, w: 200, h: 150, rot: 30, side: 'e', doorAt: 0.2, stalls: 6, meanSec: 170 }, { id: 'a', kind: 'x', side: 'up', doorAt: 9, stalls: 0, meanSec: 'long', w: -3 }, null, 5]);
+    assert.deepEqual(f.restrooms[0], { id: 'a', name: 'WC', kind: 'women', x: 1, y: 2, w: 200, h: 150, rot: 30, side: 'e', doorAt: 0.2, stalls: 6, meanSec: 170 });
+    const b = f.restrooms[1]; assert.equal(f.restrooms.length, 2); assert.notEqual(b.id, 'a'); assert.deepEqual([b.kind, b.side, b.doorAt, b.stalls, b.meanSec, b.name], ['all', 's', 1, 1, Layout.RESTROOM_SEC, 'Restroom']);
+    const L = open(storage({})); L.loadPreset('commons'); for (const f of L.data.floors) f.restrooms = []; const names = ['men', 'women', 'all', 'men', 'all'].map(kind => { const r = L.makeRestroom({ x: 1, y: 1, w: 200, h: 150 }, 'n', { kind }); L.data.floors[0].restrooms.push(r); return r.name; });
+    assert.deepEqual(names, ['Men\'s restroom', 'Women\'s restroom', 'Restroom', 'Men\'s restroom 2', 'Restroom 2']);
+    const up = L.addFloor(); assert.deepEqual(up.restrooms, []); up.restrooms.push(L.makeRestroom({ x: 5, y: 5, w: 90, h: 90 })); L.changed();
+    assert.deepEqual(Layout.normalize(copy(L.data)), L.data); L.importJSON(L.exportJSON()); assert.equal(L.data.floors.length, up ? L.data.floors.length : 0); assert.equal(L.floor(up.id).restrooms.length, 1);
+    L.removeFloor(up.id); L.changed(); L.undo(); assert.equal(L.floor(up.id).restrooms.length, 1);
+    const d = Layout.defaultSettings(); if ('pRestroom' in d) { assert.equal(Layout.cleanSettings({}).pRestroom, d.pRestroom); assert.equal(Layout.cleanSettings({ pRestroom: 0 }).pRestroom, 0); assert.equal(Layout.cleanSettings({ pRestroom: 4 }).pRestroom, 1); }
+});
+
+test('walk-along counters: left and right are as seen facing the counter, whichever way it is turned', () => {
+    const f = { width: 2000, height: 2000, pxPerMeter: 50 }, near = (p, x, y) => assert.ok(Math.hypot(p.x - x, p.y - y) < 1, JSON.stringify([p, x, y]));
+    const s = (q, o) => ({ x: 800, y: 900, w: 400, h: 50, rot: 0, startEnd: 'auto', queue: [q], ...o });
+    // people below the counter look up the page: left is left
+    let w = Layout.walkOf(f, s({ x: 850, y: 1000 })); assert.deepEqual([w.side, w.end], ['s', 'left']); near(w.start, 812.5, 971); near(w.stop, 1187.5, 971); assert.equal(w.len, 8);
+    w = Layout.walkOf(f, s({ x: 850, y: 1000 }, { startEnd: 'right' })); near(w.start, 1187.5, 971);
+    // people above it look down: left is on the right of the page
+    w = Layout.walkOf(f, s({ x: 1100, y: 850 })); assert.deepEqual([w.side, w.end], ['n', 'left']); near(w.start, 1187.5, 879);
+    // a line past the end still belongs to a long side
+    assert.equal(Layout.walkOf(f, s({ x: 700, y: 960 })).side, 's'); assert.equal(Layout.walkOf(f, s({ x: 700, y: 890 })).side, 'n');
+    // upright, by size or by turning
+    w = Layout.walkOf(f, { ...s({ x: 1100, y: 1000 }), x: 900, y: 800, w: 50, h: 400 }); assert.deepEqual([w.side, w.end], ['e', 'left']); near(w.start, 971, 1187.5);
+    w = Layout.walkOf(f, s({ x: 900, y: 800 }, { rot: 90 })); assert.deepEqual([w.side, w.end], ['s', 'left']); near(w.start, 954, 737.5);
+    for (const side of 'ns') for (const end of ['left', 'right']) for (const how of [0, 1]) for (const rot of [0, 37]) {
+        const q = s({ x: 0, y: 0 }, { rot, queue: Layout.walkLine(f, s({ x: 0, y: 0 }, { rot }), side, end, how) }), v = Layout.walkOf(f, q); assert.deepEqual([v.side, v.end], [side, end]); near(q.queue[0], v.front.x, v.front.y);
+    }
+});
+
 test('normalize: broken and hostile files come out clean, and clean data comes out unchanged', () => {
     const n = Layout.normalize(hostile()), f = n.floors[0], s = f.stations[0];
     assert.deepEqual(Layout.normalize(copy(n)), n);
@@ -73,7 +198,7 @@ test('normalize: broken and hostile files come out clean, and clean data comes o
     assert.equal(s.servers, 20); assert.equal(s.serviceMean, 45); assert.equal(s.closed, false); assert.equal(s.menu.length, 1); assert.equal(s.menu[0].gf, false); assert.equal(s.x, 12); assert.equal(s.color, '#4fc3f7');
     const ids = [f.id, ...['walls', 'stations', 'tables', 'entrances', 'exits'].flatMap(k => f[k].map(o => o.id))]; assert.equal(new Set(ids).size, ids.length);
     assert.doesNotMatch(JSON.stringify(n), /null/);
-    for (const l of [DefaultLayouts.commons(), DefaultLayouts.twoFloor(), smallRoom(), stackedRooms(4)]) { const c = Layout.normalize(l); assert.deepEqual(Layout.normalize(copy(c)), c); }
+    for (const l of [...Object.values(DefaultLayouts).filter(f => typeof f === 'function').map(f => f()), smallRoom(), stackedRooms(4)]) { const c = Layout.normalize(l); assert.deepEqual(Layout.normalize(copy(c)), c); }
     for (const src of ['//evil.example/x.png', 'http://evil.example/x.png', 'javascript:alert(1)', '/\\evil', 7]) assert.equal(Layout.normalize({ floors: [{ image: { src } }] }).floors[0].image.src, '', src);
     for (const src of ['../assets/floorplan.png', 'plan.jpg', 'data:image/webp;base64,AA']) assert.equal(Layout.normalize({ floors: [{ image: { src } }] }).floors[0].image.src, src);
 });
@@ -145,14 +270,14 @@ test('two tabs: a change in one is followed by the other and can be undone there
 });
 
 test('connector names stay unique after one is deleted', () => {
-    const L = open(storage({})); L.loadPreset('twoFloor'); const [a, b] = L.data.floors, r = { x: 9, y: 9, w: 99, h: 99 }, add = () => { const c = L.makeConnector('stairs', a.id, b.id, r, 's'); L.data.connectors.push(c); return c; };
+    const L = open(storage({})); if (L.data.floors.length < 2) L.addFloor(); const [a, b] = L.data.floors, r = { x: 9, y: 9, w: 99, h: 99 }, add = () => { const c = L.makeConnector('stairs', a.id, b.id, r, 's'); L.data.connectors.push(c); return c; };
     const x = add(); add(); L.data.connectors.splice(L.data.connectors.indexOf(x), 1); add(); const n = L.data.connectors.map(c => c.name); assert.equal(new Set(n).size, n.length);
 });
 
 // ---------------------------------------------------------------- lab
 const SET = o => Layout.cleanSettings({ durationMin: 30, arrivalRates: [4, 4], ...o });
 const day = (l, s, seed) => DiningEngine.run(l, s, { seed: seed || 101, dt: Lab.DT }).report();
-const wordsOk = list => { for (const f of list) { const t = f.title + ' ' + f.detail; assert.doesNotMatch(t, /NaN|undefined|Infinity|null|\b1 (students|people|minutes|seconds|times|seats were)\b|^ | {2}/, t); assert.ok(f.detail.trim()); } return list; };
+const wordsOk = list => { for (const f of list) { const t = f.title + ' ' + f.detail; assert.doesNotMatch(t, /NaN|undefined|Infinity|null|(?<![\d.])1 (students|people|minutes|seconds|times|seats were)\b|^ | {2}/, t); assert.ok(f.detail.trim()); } return list; };
 
 test('lab: without workers, or with workers that die, the results are the same and complete', async () => {
     const jobs = Lab.seeds(3).map(seed => ({ layout: smallRoom(), settings: SET({ durationMin: 10 }), seed })), want = jobs.map(j => day(j.layout, j.settings, j.seed));
@@ -242,4 +367,36 @@ test('lab: a floor nobody uses is pointed out, with a reason only when it is tru
     const floors = (i, o) => ({ floors: r.floors.map((g, k) => k === i ? { ...g, ...o } : g) });
     assert.match(get(floors(1, { sat: 0 })).title, /nobody sits/); assert.equal(get(floors(1, { door: true })), undefined); assert.equal(get(floors(1, { sat: 30 })), undefined); assert.equal(get(floors(1, { seats: 8 })), undefined);
     const m = Lab.mean([r, { ...copy(r), peakSeated: 60, floors: r.floors.map(g => ({ ...g, sat: g.sat + 2, peak: g.peak + 2 })) }]); assert.equal(m.floors[1].sat, 3); assert.equal(m.floors[1].peak, 4); assert.equal(m.peakSeatedMax, 60);
+});
+
+test('lab: a walk-along counter gets ideas and findings that make sense for one', async () => {
+    const l = smallRoom(), hot = l.floors[0].stations[0]; Object.assign(hot, { style: 'walkalong', name: 'Salad bar', serviceMean: 150, serviceSd: 30, x: 300, y: 130, queue: [{ x: 310, y: 220 }, { x: 60, y: 220 }] });
+    const s = SET({ arrivalRates: [6, 6] }), base = Lab.mean([day(l, s)]); for (const q of base.stations) if (q.id === 'hot') q.style = 'walkalong';
+    const q = base.stations.find(x => x.id === 'hot'); Object.assign(q, { served: 100, wait: 300, waitP90: 420, maxLine: 12, bins: [{ util: 0.9, line: 8, served: 40 }, { util: 0.95, line: 9, served: 40 }] });
+    const ideas = Lab.ideas(l, base); assert.ok(!ideas.some(i => i.id.startsWith('srv:hot'))); assert.ok(ideas.some(i => i.id === 'fast:hot' && /Salad bar 25% faster/.test(i.title)));
+    const both = ideas.find(i => i.id === 'side:hot'); assert.ok(both); const [a, b] = ['hot', 'hot-b'].map(id => both.layout.floors[0].stations.find(x => x.id === id));
+    assert.deepEqual([a.x, a.y, a.w, a.h, a.serviceMean], [b.x, b.y, b.w, b.h, b.serviceMean]); assert.notEqual(Layout.walkOf(l.floors[0], a).side, Layout.walkOf(l.floors[0], b).side); assert.equal(l.floors[0].stations.length, 2);
+    assert.equal(Lab.bothSides(copy(both.layout), 'hot'), null);     // not twice
+    hot.y = 5; assert.equal(Lab.bothSides(copy(l), 'hot'), null);     // no room between the counter and the wall
+    const F = wordsOk(Lab.findings(base, s)), t = F.find(f => f.stationId === 'hot'); assert.match(t.detail, /^It is full of people serving themselves between 11:00 AM and 11:30 AM\./); assert.doesNotMatch(JSON.stringify(F.filter(f => f.stationId === 'hot')), /server|serving spot/);
+});
+
+test('lab: restroom lines are averaged and reported, and reports without restrooms still work', () => {
+    const one = copy(day(smallRoom(), SET())), wc = (o) => ({ id: 'w', name: 'Women\'s restroom', kind: 'women', floor: 0, used: 20, wait: 200, waitMax: 400, maxLine: 6, ...o });
+    assert.doesNotMatch(JSON.stringify(Lab.findings(Lab.mean([{ ...one, restrooms: undefined }]), SET())), /restroom/);
+    const m = Lab.mean([{ ...one, restrooms: [wc()] }, { ...one, restrooms: [wc({ used: 60, wait: 100, waitMax: 500, maxLine: 10 })] }, { ...one, restrooms: undefined }]).restrooms[0];
+    assert.equal(m.wait, 125); assert.equal(m.waitMax, 500); assert.equal(Math.round(m.used), 27);
+    const f = wordsOk(Lab.findings({ ...one, restrooms: [wc()] }, SET())).find(f => /restroom/.test(f.title)); assert.equal(f.title, 'Women\'s restroom gets a long line'); assert.equal(f.detail, '20 students went there and waited 3.3 minutes on average, up to 6.7 minutes. Longest line: 6 people.');
+    assert.ok(!Lab.findings({ ...one, restrooms: [wc({ wait: 20, maxLine: 3 })] }, SET()).some(f => /restroom/.test(f.title)));
+});
+
+test('lab: the floor is named when another floor has something similar, and only then', () => {
+    const F = names => names.map(name => ({ name })), st = (name, floor) => ({ name, floor }), n = (floors, list, i, wc) => Lab.named({ floors: F(floors), stations: list, restrooms: wc }, list[i]), two = ['First floor (part estimate)', 'Level 2'];
+    const L = [st('Garden (salad)', 0), st('Salad Bar', 1), st('Grill', 1), st('Dish Return (first floor)', 0), st('Dish Return', 1), st('Drinks South', 1), st('Ice Cream South', 0)];
+    assert.deepEqual(L.map((_, i) => n(two, L, i)), ['Garden (salad) on the first floor', 'Salad Bar on Level 2', 'Grill', 'Dish Return (first floor)', 'Dish Return on Level 2', 'Drinks South', 'Ice Cream South']);
+    assert.equal(n(['Main floor'], [st('Drinks', 0), st('Drinks', 0)], 0), 'Drinks');
+    assert.equal(Lab.named({ floors: F(two), stations: L, restrooms: [st("Men's restroom", 0), st("Men's restroom", 1)] }, st("Men's restroom", 1)), "Men's restroom on Level 2");
+    const l = DefaultLayouts.commons(), r = copy(DiningEngine.run(l, SET({ durationMin: 5, arrivalRates: [2] }), { seed: 3 }).report()), q = r.stations.find(s => s.name === 'Salad Bar');
+    Object.assign(r, { entered: 200, fed: 200 }); Object.assign(q, { served: 90, wait: 400, waitP90: 470, maxLine: 9, bins: [{ util: 0.95, line: 9, served: 60 }] });
+    assert.match(Lab.findings(r, SET()).find(f => f.stationId === q.id && f.tone === 'warn').title, /^Salad Bar on the second floor can't keep up$/);
 });
