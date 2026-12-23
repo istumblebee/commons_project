@@ -13,31 +13,23 @@ const Editor = (() => {
     // =====================================================================
     // Constants and small helpers
     // =====================================================================
-    const GAP_M = 0.62, BODY_M = 0.19, FT = 3.28084;     // spacing in line, body clearance (same as the engine)
+    const GAP_M = 0.62, BODY_M = 0.19;     // spacing in line, body clearance (same as the engine)
     const PINE = '#17493B', INK = '#10231d', PAPER = '#fffdf6', GUIDE = '#c2187a', BAD = '#c62f1d';
-    const LISTS = { station: 'stations', table: 'tables', wall: 'walls', entrance: 'entrances', exit: 'exits' };
+    const LISTS = { station: 'stations', table: 'tables', wall: 'walls', entrance: 'entrances', exit: 'exits', restroom: 'restrooms' };
     const SIDE = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] }, OPP = { n: 's', s: 'n', e: 'w', w: 'e' };
     const SIDE_NAME = { n: 'Top', e: 'Right', s: 'Bottom', w: 'Left' };
-    const KIND_NAME = { station: 'Station', table: 'Table', wall: 'Wall', entrance: 'Entrance', exit: 'Exit' };
+    const KIND_NAME = { station: 'Station', table: 'Table', wall: 'Wall', entrance: 'Entrance', exit: 'Exit', restroom: 'Restroom' };
+    const DOOR_M = 0.9;      // width of a restroom door
     const hyp = Math.hypot, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), copy = o => JSON.parse(JSON.stringify(o));
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
     const trim = (v, d) => String(+(+v).toFixed(d));
 
-    const feet = m => { const inch = Math.round(m * FT * 12); return Math.floor(inch / 12) + '′' + (inch % 12 ? ' ' + inch % 12 + '″' : ''); };
-    const lenText = m => trim(m, m < 10 ? 2 : 1) + ' m (' + feet(m) + ')';
-    const sizeText = (w, h) => trim(w, 2) + ' × ' + trim(h, 2) + ' m (' + feet(w) + ' × ' + feet(h) + ')';
-
-    // "3", "3.5 m", "350 cm", "10 ft", "10'6" -> metres. undefined when it makes no sense.
-    function parseLen(text, unit) {
-        const s = String(text).trim().toLowerCase().replace(',', '.').replace(/[′’]/g, "'").replace(/[″”]/g, '"');
-        let m = /^(\d*\.?\d+)\s*(?:'|ft|feet|foot)\s*(?:(\d*\.?\d+)\s*(?:"|in|inches)?)?$/.exec(s);
-        if (m) return (+m[1] + (+m[2] || 0) / 12) / FT;
-        m = /^(\d*\.?\d+)\s*(m|cm|mm|"|in)?\.?$/.exec(s) || /^(\d+)\.$/.exec(s);
-        if (!m) return undefined;
-        const k = { m: 1, cm: 0.01, mm: 0.001, '"': 0.0254, in: 0.0254, ft: 1 / FT }[m[2] || unit || 'm'];
-        return +m[1] * k;
-    }
+    // Feet and inches come first, with the metric length beside them.
+    const feet = m => Layout.feet(m), metric = m => trim(m, m < 10 ? 2 : 1) + ' m', parseLen = (t, unit) => Layout.parseLen(t, unit);
+    const lenText = m => feet(m) + ' (' + metric(m) + ')';
+    const sizeText = (w, h) => feet(w) + ' × ' + feet(h) + ' (' + trim(w, 2) + ' × ' + trim(h, 2) + ' m)';
+    const EITHER = 'You can type 5\'6 or 1.7 m.';
 
     // =====================================================================
     // State
@@ -125,15 +117,19 @@ const Editor = (() => {
         const b = box(o0), a = (o.rot - (o0.rot || 0)) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
         o.queue.forEach((p, i) => { const x = o0.queue[i].x - b.cx, y = o0.queue[i].y - b.cy; p.x = b.cx + x * c - y * s; p.y = b.cy + x * s + y * c; });
     }
-    // Which side of a counter the front of the line stands at, in the counter's own frame.
-    function frontSide(o) {
-        const b = box(o), q = toLocal(b, o.queue[0].x, o.queue[0].y);
-        return [[q.y - b.hh, 's'], [-q.y - b.hh, 'n'], [q.x - b.hw, 'e'], [-q.x - b.hw, 'w']].sort((a, c) => c[0] - a[0])[0][1];
-    }
+    const frontSide = o => Layout.frontSide(o);
+    const isWalk = o => o.style === 'walkalong';
+    const walkOf = (o, f, end) => Layout.walkOf(f, o, end);
+    // How far the front of the line is from where people start, in metres.
+    const frontGap = (s, f) => { const w = walkOf(s, f); return hyp(s.queue[0].x - w.start.x, s.queue[0].y - w.start.y) / f.pxPerMeter; };
     // After a counter changes size, keep the line the same distance from the edge it serves.
     function keepLine(o, o0) {
         if (!o.queue) return;
         const s = SIDE[frontSide(o0)], a = box(o0), b = box(o);
+        if (isWalk(o0)) { // and at the end where people start
+            const w = walkOf(o0, floor()), s = SIDE[w.side], k = w.endDir[w.end], c = q => at(q, (s[0] + k[0]) * q.hw, (s[1] + k[1]) * q.hh), p = c(a), q = c(b);
+            o.queue.forEach((z, i) => { z.x = o0.queue[i].x + q.x - p.x; z.y = o0.queue[i].y + q.y - p.y; }); return;
+        }
         const e = (q) => at(q, s[0] * q.hw, s[1] * q.hh), p = e(a), q = e(b), n = { x: s[0] * a.ux - s[1] * a.uy, y: s[0] * a.uy + s[1] * a.ux };
         const d = (q.x - p.x) * n.x + (q.y - p.y) * n.y;
         o.queue.forEach((p, i) => { p.x = o0.queue[i].x + n.x * d; p.y = o0.queue[i].y + n.y * d; });
@@ -142,6 +138,19 @@ const Editor = (() => {
         const o0 = copy(o), cx = o.x + o.w / 2, cy = o.y + o.h / 2;
         o.w = w; o.h = h; o.x = cx - w / 2; o.y = cy - h / 2;
         keepLine(o, o0);
+    }
+
+    // ---------- restrooms ----------
+    const doorLen = o => o.side === 'n' || o.side === 's' ? o.w : o.h;
+    const doorPoint = (o, out) => { const b = box(o), n = SIDE[o.side], t = (o.doorAt - 0.5) * doorLen(o); return n[0] ? at(b, n[0] * (b.hw + (out || 0)), t) : at(b, t, n[1] * (b.hh + (out || 0))); };
+    function placeDoor(o, m, side, frac) { // the door never sticks out past a corner
+        o.side = side; const half = Math.min(0.5, DOOR_M / 2 * m / doorLen(o)); o.doorAt = +clamp(frac, half, 1 - half).toFixed(4);
+    }
+    // What stands right outside the door, if anything.
+    function doorBlock(o, f) {
+        const m = f.pxPerMeter, p = doorPoint(o, 0.45 * m), r = 0.2 * m;
+        if (p.x < r || p.y < r || p.x > f.width - r || p.y > f.height - r) return 'the edge of the plan';
+        const k = blockAt(obstacles(f).filter(q => q.o !== o), p.x, p.y, r); return k ? k.what : '';
     }
 
     // ---------- putting things back ----------
@@ -172,7 +181,7 @@ const Editor = (() => {
     // The engine's view of the layout: real line shape, serving spots, problems
     // =====================================================================
     let world = null, worldKeys = {}, worldTimer = 0, ownIssues = [];
-    const stationKeyOn = (s, f) => JSON.stringify([s.x, s.y, s.w, s.h, s.rot, s.servers, s.queue, f.pxPerMeter]);
+    const stationKeyOn = (s, f) => JSON.stringify([s.x, s.y, s.w, s.h, s.rot, s.servers, s.style, s.startEnd, s.queue, f.pxPerMeter]);
     const stationKey = s => stationKeyOn(s, floor());
     const connKey = c => JSON.stringify([c.ends, c.travelSec, c.kind]);
     function askWorld() {
@@ -204,7 +213,7 @@ const Editor = (() => {
             if (t === 'entrance' || t === 'exit') continue;
             const b = bounds(o), c = conn2(t, o);
             out.push({ o, x: (b.l + b.r) / 2, y: (b.t + b.b) / 2, R: hyp(b.r - b.l, b.b - b.t) / 2,
-                what: t === 'station' ? (own && o.id === own ? 'its own counter' : '“' + o.name + '”') : t === 'connector' ? (c || 'the stairs') : t === 'wall' ? (o.stairwell ? 'the stairs' : 'a wall') : 'a table' });
+                what: t === 'station' ? (own && o.id === own ? 'its own counter' : '“' + o.name + '”') : t === 'connector' ? (c || 'the stairs') : t === 'wall' ? (o.stairwell ? 'the stairs' : 'a wall') : t === 'restroom' ? '“' + o.name + '”' : 'a table' });
         }
         return out;
     }
@@ -235,9 +244,10 @@ const Editor = (() => {
         const i = lineInfo(s, f), out = [];
         if (i.hit && i.hit.s === 0) out.push('The front of the line is up against ' + i.hit.what + '. Drag FRONT onto open floor.');
         else if (i.hit) out.push('The line runs into ' + i.hit.what + ' after ' + plural(i.room, 'person', 'people') + '. Drag a corner to go around it.');
-        if (i.from > 2.5) out.push('The front of the line is ' + lenText(i.from) + ' away from the counter.');
-        else if (i.from < 0.6 && !(i.hit && i.hit.s === 0)) out.push('The front of the line is very close to the counter. Leave about 1 m so people can step up.');
-        for (const q of issues()) if (q.ref === s.id && q.code !== 'queue-blocked' && engineStation(s)) out.push(q.msg);
+        if (isWalk(s)) { /* frontOffer() says so, with a button */ }
+        else if (i.from > 2.5) out.push('The front of the line is ' + lenText(i.from) + ' away from the counter.');
+        else if (i.from < 0.6 && !(i.hit && i.hit.s === 0)) out.push('The front of the line is very close to the counter. Leave about 3 feet (1 m) so people can step up.');
+        for (const q of issues()) if (q.ref === s.id && q.code !== 'queue-blocked' && q.code !== 'walk-line-far' && engineStation(s)) out.push(q.msg);
         return out;
     }
 
@@ -348,13 +358,18 @@ const Editor = (() => {
                 if (!thinW || bar) { add(0, -1); add(0, 1); }
                 if (!thinH || bar) { add(-1, 0); add(1, 0); }
             }
-            if (r.t === 'connector') {
-                const d = (touch ? 38 : 27) * k;
-                for (const s in SIDE) out.push({ k: 'side', side: s, ...at(q.b, SIDE[s][0] * (q.hw + d), SIDE[s][1] * (q.hh + d)) });
-            } else {
-                const up = r.t === 'station' && frontSide(o) === 'n' ? 1 : -1;
-                out.push({ k: 'turn', up, ...at(q.b, 0, up * (q.hh + (touch ? 36 : 27) * k)) });
-            }
+            const d = (touch ? 38 : 27) * k, out1 = (n, more) => at(q.b, n[0] * (q.hw + d + (more || 0)), n[1] * (q.hh + d + (more || 0)));
+            const turn = (n, more) => out.push({ k: 'turn', n, ...out1(n, more) });
+            if (r.t === 'connector') { for (const s in SIDE) out.push({ k: 'side', side: s, ...out1(SIDE[s]) }); }
+            else if (r.t === 'restroom') { // the button on the door's side slides along with the door
+                for (const s in SIDE) if (s !== o.side) out.push({ k: 'side', side: s, ...out1(SIDE[s]) });
+                out.push({ k: 'door', ...doorPoint(o, d + 7 * k) });
+                const s = o.side === 'n' ? 's' : 'n'; turn(SIDE[s], (touch ? 46 : 27) * k);
+            } else if (r.t === 'station' && isWalk(o)) {
+                const w = walkOf(o, floor());
+                for (const e of ['left', 'right']) out.push({ k: 'end', end: e, on: e === w.end, n: w.endDir[e], ...out1(w.endDir[e]) });
+                turn(SIDE[OPP[w.side]]);
+            } else turn(r.t === 'station' && frontSide(o) === 'n' ? SIDE.s : SIDE.n);
         }
         if (pts) {
             const loop = isLoop(pts), n = pts.length - (loop ? 1 : 0);
@@ -367,10 +382,10 @@ const Editor = (() => {
         return out;
     }
     function hitHandle(p) {
-        const k = scale(), R = touch ? 22 : 10, bias = { pt: 4, side: 2, mid: -1, size: 0, turn: 1 };
+        const k = scale(), R = touch ? 22 : 10, bias = { pt: 4, side: 2, door: 3, end: 2, mid: -1, size: 0, turn: 1 };
         let best = null, bs = Infinity;
         for (const h of handles()) {
-            const d = hyp(h.x - p.x, h.y - p.y) * k, lim = h.k === 'side' ? R + 3 : R;
+            const d = hyp(h.x - p.x, h.y - p.y) * k, lim = ['side', 'door', 'end'].includes(h.k) ? R + 3 : R;
             if (d <= lim && d - bias[h.k] < bs) { bs = d - bias[h.k]; best = h; }
         }
         return best;
@@ -475,6 +490,9 @@ const Editor = (() => {
             f.tables.push(t); sel = [{ t: 'table', id: t.id }]; remember(t);
         } else if (kind === 'wall') {
             const w = Layout.makeWall(r); f.walls.push(w); sel = [{ t: 'wall', id: w.id }];
+        } else if (kind === 'restroom') {
+            const o = Layout.makeRestroom(r, 's'); placeDoor(o, m, bestSide(f, o, null, 1.2), 0.5);
+            f.restrooms.push(o); tool = 'select'; sel = [{ t: 'restroom', id: o.id }];
         } else { startConnector(kind, r); return; }
         commit(); renderAll();
         if (kind === 'station' && scale() * m < 3) toast('Zoom in to see the line for this station.');
@@ -540,15 +558,13 @@ const Editor = (() => {
         const f = data().floors[i]; if (!f || !data().floors[i + 1]) return [];
         return f.walls.filter(w => w.stairwell && w.w != null && !data().connectors.some(c => c.ends.some(e => e.floor === f.id && touching(e, w, 0.3 * f.pxPerMeter))));
     }
-    // How the two-floor sample splits a stairwell into its flights, so the shape is described in one place.
+    // How the two stairwells on the traced plan split into flights (px, from the stairwell's corner):
+    // the lower flight goes down to the floor below, the upper one arrives on the floor above.
+    const FLIGHTS = { left: { w: 131, h: 402, cut: 204 }, right: { w: 141, h: 413, cut: 202 } };
     function stairPattern(tag) {
-        try {
-            const two = DefaultLayouts.twoFloor(), full = DefaultLayouts.commons().floors[0].walls.find(w => w.stairwell === tag);
-            const rest = two.floors[0].walls.find(w => w.stairwell === tag), c = two.connectors.find(c => c.kind === 'stairs' && touching(c.ends[0], full, -4));
-            if (!full || !rest || !c) return null;
-            const around = two.floors[1].walls.filter(w => { if (w.w == null) return false; const b = bounds(w), q = bounds(full); return b.l >= q.l - 15 && b.r <= q.r + 15 && b.t >= q.t - 15 && b.b <= q.b + 15; });
-            return { full, rest, c, around };
-        } catch (e) { return null; }
+        const q = FLIGHTS[tag]; if (!q) return null;
+        const up = { x: 0, y: 0, w: q.w, h: q.cut }, low = { x: 0, y: q.cut, w: q.w, h: q.h - q.cut };
+        return { full: { x: 0, y: 0, w: q.w, h: q.h }, rest: up, c: { ends: [{ ...low, side: 's' }, { ...up, side: 'n' }] }, around: [{ x: -10, y: 0, w: 10, h: q.h }, { x: q.w, y: 0, w: 10, h: q.h }, low] };
     }
     // Turn a stairwell wall on floor i into working stairs up to floor i + 1.
     function stairsFromWall(i, wallId) {
@@ -613,6 +629,14 @@ const Editor = (() => {
         toast('“' + f.name + '” deleted. Undo brings it back.');
     }
 
+    // ---------- walk-along counters ----------
+    function flipWalk(end) { const s = one('station'); if (!s) return; s.startEnd = end; commit(); renderMain(); }
+    // The line stays as drawn when the style or the end changes. This offers to bring its front along.
+    function frontOffer(s, f) {
+        if (!isWalk(s) || frontGap(s, f) < 1.7) return '';
+        return warn(['People start at the ' + walkOf(s, f).end + ' end, but the front of the line is ' + lenText(frontGap(s, f)) + ' away from there.']) + btn('tofront', 'Move the front of the line there');
+    }
+
     // ---------- the picture behind a floor ----------
     function readImage(file) {
         return new Promise((ok, no) => {
@@ -639,7 +663,7 @@ const Editor = (() => {
         });
     }
     const autoWall = f => f.walls.length === 1 && f.walls[0].pts && isLoop(f.walls[0].pts);
-    const hasWork = f => f.stations.length + f.tables.length + f.entrances.length + f.exits.length > 0 || f.walls.length > 1 || (f.walls.length === 1 && !autoWall(f)) || data().connectors.some(c => c.ends.some(e => e.floor === f.id));
+    const hasWork = f => f.stations.length + f.tables.length + f.entrances.length + f.exits.length + f.restrooms.length > 0 || f.walls.length > 1 || (f.walls.length === 1 && !autoWall(f)) || data().connectors.some(c => c.ends.some(e => e.floor === f.id));
     function stretch(f, kx, ky) { // scale everything on a floor so that it still lies on a changed picture
         const P = p => { p.x *= kx; p.y *= ky; };
         const B = o => { const b = box(o), w = o.w * hyp(kx * b.ux, ky * b.uy), h = o.h * hyp(kx * b.uy, ky * b.ux); o.x = b.cx * kx - w / 2; o.y = b.cy * ky - h / 2; o.w = w; o.h = h; };
@@ -677,7 +701,7 @@ const Editor = (() => {
     function insert(list, k, dx, dy) { // list of {t, o}; returns the new selection
         const f = floor(), out = [];
         for (const { t, o } of list) {
-            const n = copy(o); n.id = Layout.uid({ station: 'st', table: 'tb', wall: 'wall', entrance: 'in', exit: 'out' }[t]);
+            const n = copy(o); n.id = Layout.uid({ station: 'st', table: 'tb', wall: 'wall', entrance: 'in', exit: 'out', restroom: 'wc' }[t]);
             const P = p => { p.x = p.x * k + dx; p.y = p.y * k + dy; };
             if (n.pts) { n.pts.forEach(P); n.thick *= k; } else { P(n); if (n.w != null) { n.w *= k; n.h *= k; } if (n.queue) n.queue.forEach(P); }
             if (n.name != null) n.name = freeName(f[LISTS[t]], n.name.replace(/ \d+$/, '') || n.name);
@@ -772,7 +796,7 @@ const Editor = (() => {
         const f = floor();
         if (poly) return begin('poly', p, { T: null });
         switch (tool) {
-            case 'station': case 'table': case 'round': case 'wall': case 'stairs': case 'elevator': {
+            case 'station': case 'table': case 'round': case 'wall': case 'stairs': case 'elevator': case 'restroom': {
                 const T = snapTargets([]), a = ev.altKey ? inFloor(p) : snapPoint(p, { }, null, T);
                 return begin('box', p, { a, b: a, T });
             }
@@ -797,6 +821,8 @@ const Editor = (() => {
                 begin('pt', p, { i: h.i, off: { x: h.x - p.x, y: h.y - p.y }, snap, dirty: true }); return true;
             }
             if (h.k === 'side') return begin('side', p, { side: h.side });
+            if (h.k === 'end') return begin('end', p, { on: h.on, end: h.end });
+            if (h.k === 'door') return begin('door2', p, { off: { x: h.x - p.x, y: h.y - p.y } });
             return begin(h.k, p, { h, o0: copy(one()) });
         }
         const st = !multi && !ev.shiftKey && !touch && one('station');
@@ -824,7 +850,7 @@ const Editor = (() => {
         if (!d.moved) {
             if (movedPx(p) < (touch ? 8 : 4)) return;
             d.moved = true; clearTimeout(d.hold);
-            if (!d.snap && ['move', 'size', 'turn', 'pt', 'wholeLine'].includes(d.k)) d.snap = snapshot();
+            if (!d.snap && ['move', 'size', 'turn', 'pt', 'wholeLine', 'door2'].includes(d.k)) d.snap = snapshot();
         }
         guides = [];
         const f = floor(), m = f.pxPerMeter, free = ev && ev.altKey, dx = p.x - d.p0.x, dy = p.y - d.p0.y;
@@ -847,8 +873,16 @@ const Editor = (() => {
             }
             case 'size': resizeBy(d, dx, dy, free); d.dirty = true; break;
             case 'turn': {
-                const o = one(), b = box(d.o0); let a = Math.atan2(p.y - b.cy, p.x - b.cx) * 180 / Math.PI + (d.h.up < 0 ? 90 : -90);
+                const o = one(), b = box(d.o0); let a = (Math.atan2(p.y - b.cy, p.x - b.cx) - Math.atan2(d.h.n[1], d.h.n[0])) * 180 / Math.PI;
                 a = ev && (ev.shiftKey || ev.altKey) ? Math.round(a) : Math.round(a / 15) * 15; turnTo(o, d.o0, a); d.dirty = true; break;
+            }
+            case 'door2': { // along the wall, and around a corner onto the next one
+                const o = one(), b = box(o), l = toLocal(b, p.x + d.off.x, p.y + d.off.y), k = 30 / scale();
+                const outX = Math.abs(l.x) - b.hw, outY = Math.abs(l.y) - b.hh, now = SIDE[o.side], along = now[0] ? outY : outX;
+                let side = o.side; if (along > 0 && along > (now[0] ? outX : outY) - k * 0.5) side = now[0] ? (l.y < 0 ? 'n' : 's') : (l.x < 0 ? 'w' : 'e');
+                const n = SIDE[side], len = n[0] ? o.h : o.w; let t = (n[0] ? l.y : l.x) / len + 0.5;
+                if (!free && Math.abs(t - 0.5) * len < reach()) t = 0.5;
+                placeDoor(o, m, side, t); d.dirty = true; break;
             }
             case 'box': d.b = free ? inFloor(p) : snapPoint(p, {}, null, d.T); break;
             case 'measure': d.b = snapPoint(p, { shiftKey: ev && ev.shiftKey, altKey: true && !(ev && ev.shiftKey) }, null, null, d.a); break;
@@ -882,7 +916,7 @@ const Editor = (() => {
     }
     const boxFrom = d => ({ x: Math.min(d.a.x, d.b.x), y: Math.min(d.a.y, d.b.y), w: Math.abs(d.a.x - d.b.x), h: Math.abs(d.a.y - d.b.y) });
     function clickBox(kind, p) { // the size a plain click makes
-        const g = kind === 'table' ? made.rect : kind === 'round' ? made.round : { station: { w: 3, h: 0.9 }, stairs: { w: 2, h: 3.5 }, elevator: { w: 1.6, h: 1.6 } }[kind];
+        const g = kind === 'table' ? made.rect : kind === 'round' ? made.round : { station: { w: 3, h: 0.9 }, stairs: { w: 2, h: 3.5 }, elevator: { w: 1.6, h: 1.6 }, restroom: { w: 4, h: 3 } }[kind];
         if (!g) return null;
         const s = metres(g.w, g.h), q = inFloor(p); return { x: q.x - s.w / 2, y: q.y - s.h / 2, w: s.w, h: s.h };
     }
@@ -894,17 +928,18 @@ const Editor = (() => {
         switch (d.k) {
             case 'box': {
                 if (!d.moved) { const r = clickBox(tool, d.p0); if (r) createBox(tool, r, true); else toast('Press and drag to draw the wall.'); break; }
-                const r = boxFrom(d), min = (tool === 'wall' ? 0.1 : tool === 'station' || tool === 'table' || tool === 'round' ? 0.4 : 0.9) * m;
+                const r = boxFrom(d), min = (tool === 'wall' ? 0.1 : tool === 'station' || tool === 'table' || tool === 'round' ? 0.4 : tool === 'restroom' ? 1.5 : 0.9) * m;
                 if (tool === 'round') { const s = Math.max(r.w, r.h, min); r.x = d.b.x < d.a.x ? d.a.x - s : d.a.x; r.y = d.b.y < d.a.y ? d.a.y - s : d.a.y; r.w = r.h = s; }
                 r.w = Math.max(r.w, min); r.h = Math.max(r.h, min); createBox(tool, r, false); break;
             }
             case 'door': createDoor(tool, inFloor(p)); break;
             case 'poly': addPolyPoint(d.moved && poly.tip ? poly.tip : polyPoint(p, ev)); break;
             case 'measure': if (d.moved && hyp(d.b.x - d.a.x, d.b.y - d.a.y) > 2) { toTop(); card = { k: 'scale', a: d.a, b: d.b, floor: floor().id }; renderMain(); focusField('scale.len'); } else toast('Press at one end, drag to the other end, then let go.'); break;
-            case 'side': if (!d.moved) { const e = one('connector'); if (e.side !== d.side) { e.side = d.side; commit(); } } break;
+            case 'side': if (!d.moved) { const e = one(); if (e.side !== d.side) { if (sel[0].t === 'restroom') placeDoor(e, m, d.side, 0.5); else e.side = d.side; commit(); renderMain(); } } break;
+            case 'end': if (!d.moved) flipWalk(d.on ? { left: 'right', right: 'left' }[d.end] : d.end); break;
             case 'marquee': if (!d.moved && d.click) d.click(); selPt = -1; renderMain(); askWorld(); break;
             default:
-                if (d.dirty) { const t = one('table'); if (t) remember(t); commit(); if (d.k === 'pt') renderMain(); }
+                if (d.dirty) { const t = one('table'); if (t) remember(t); commit(); if (d.k === 'pt' || sel.length === 1 && sel[0].t === 'restroom') renderMain(); }
                 else if (d.click) { d.click(); renderMain(); askWorld(); } else renderMain();
         }
         redraw();
@@ -939,11 +974,11 @@ const Editor = (() => {
 
     function cursor(p) {
         const RS = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'];
-        if (drag) return drag.k === 'move' || drag.k === 'wholeLine' ? 'move' : drag.k === 'turn' ? 'grabbing' : drag.h ? RS[octant(drag.h)] : 'crosshair';
+        if (drag) return drag.k === 'move' || drag.k === 'wholeLine' ? 'move' : drag.k === 'turn' || drag.k === 'door2' ? 'grabbing' : drag.h ? RS[octant(drag.h)] : 'crosshair';
         if (poly || !['select', 'line'].includes(tool)) return 'crosshair';
         if (tool === 'line') { const r = hit(p); return r && r.t === 'station' ? 'pointer' : 'not-allowed'; }
         const h = hitHandle(p);
-        if (h) return h.k === 'size' ? RS[octant(h)] : h.k === 'turn' ? 'grab' : h.k === 'side' ? 'pointer' : h.k === 'mid' ? 'copy' : 'move';
+        if (h) return h.k === 'size' ? RS[octant(h)] : h.k === 'turn' || h.k === 'door' ? 'grab' : h.k === 'side' || h.k === 'end' ? 'pointer' : h.k === 'mid' ? 'copy' : 'move';
         if (multi) return 'crosshair';
         return hit(p) ? 'move' : 'default';
     }
@@ -1031,8 +1066,9 @@ const Editor = (() => {
             for (let d = start, n = 0; d <= W.line.maxS; d += GAP_M, n++) { const p = W.line.at(d); g.globalAlpha = Math.max(0.16, 0.5 - n * 0.012); dot(p.x * m, p.y * m, R * 0.9, PAPER, PINE, 1.3); }
             g.globalAlpha = 1;
         }
+        if (isWalk(s)) drawWalk(s, f);
         // where people are served
-        if (W) for (const p of W.spots) { dot(p.x * m, p.y * m, R + 1.5 * u, 'rgba(255,253,246,0.85)', PINE, 2); dot(p.x * m, p.y * m, R * 0.4, PINE); }
+        else if (W) for (const p of W.spots) { dot(p.x * m, p.y * m, R + 1.5 * u, 'rgba(255,253,246,0.85)', PINE, 2); dot(p.x * m, p.y * m, R * 0.4, PINE); }
         // the drawn path
         const path = () => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)); };
         g.lineJoin = g.lineCap = 'round';
@@ -1057,6 +1093,21 @@ const Editor = (() => {
         pill('Room for ' + info.room, pn.x, pn.y, { bg: PAPER, fg: PINE, dx: ex * (off + Math.abs(ex) * 40), dy: ey * (off + 2) });
     }
 
+    // Chevrons along a walk-along counter, in the direction people walk.
+    function drawWalk(s, f) {
+        const m = f.pxPerMeter, w = walkOf(s, f), W = engineStation(s), t = W && !(drag && drag.dirty) && W.track;
+        const a = t ? { x: t.x * m, y: t.y * m } : w.start, b = t ? { x: (t.x + t.tx * t.L) * m, y: (t.y + t.ty * t.L) * m } : w.stop, L = hyp(b.x - a.x, b.y - a.y); if (L < 1) return;
+        const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L, size = clamp(0.2 * m, 4.5 * u, 9 * u), n = Math.max(1, Math.floor(L / Math.max(3.6 * size, 0.62 * m)));
+        g.lineCap = g.lineJoin = 'round';
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.strokeStyle = 'rgba(255,253,246,0.9)'; g.lineWidth = Math.max(0.5 * m, 3.2 * size); g.stroke();
+        g.beginPath();
+        for (let i = 0; i <= n; i++) {
+            const x = a.x + dx * L * i / n, y = a.y + dy * L * i / n;
+            g.moveTo(x - dx * size * 0.5 - dy * size, y - dy * size * 0.5 + dx * size); g.lineTo(x + dx * size * 0.5, y + dy * size * 0.5); g.lineTo(x - dx * size * 0.5 + dy * size, y - dy * size * 0.5 - dx * size);
+        }
+        g.strokeStyle = PINE; g.lineWidth = 2.4 * u; g.stroke();
+    }
+
     function drawHandles() {
         const big = touch ? 1.35 : 1;
         for (const h of handles()) {
@@ -1065,18 +1116,20 @@ const Editor = (() => {
                 g.save(); g.translate(h.x, h.y); g.rotate(r); g.fillStyle = PAPER; g.strokeStyle = PINE; g.lineWidth = 2 * u;
                 g.beginPath(); g.rect(-s, -s, 2 * s, 2 * s); g.fill(); g.stroke(); g.restore();
             } else if (h.k === 'turn') {
-                const q = frame(one()), a = at(q.b, 0, h.up * q.hh), R = 9 * big * u;
+                const q = frame(one()), a = at(q.b, h.n[0] * q.hw, h.n[1] * q.hh), R = 9 * big * u;
                 g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(h.x, h.y); g.strokeStyle = PINE; g.lineWidth = 2 * u; g.stroke();
                 dot(h.x, h.y, R, PAPER, PINE, 2);
                 g.beginPath(); g.arc(h.x, h.y, R * 0.48, -0.4, 4.2); g.lineWidth = 1.8 * u; g.stroke();
                 const t = 4.2, x = h.x + Math.cos(t) * R * 0.48, y = h.y + Math.sin(t) * R * 0.48; g.beginPath(); g.arc(x, y, 1.9 * u, 0, TAU); g.fillStyle = PINE; g.fill();
-            } else if (h.k === 'side') {
-                const on = one().side === h.side, n = SIDE[h.side], R = (on ? 13 : 10) * big * u;
+            } else if (h.k === 'side' || h.k === 'door' || h.k === 'end') {
+                const o = one(), door = h.k === 'door', end = h.k === 'end', on = door || (end ? h.on : o.side === h.side), l = end ? h.n : SIDE[door ? o.side : h.side], R = (on ? 13 : 10) * big * u;
+                const q = box(o), n = [l[0] * q.ux - l[1] * q.uy, l[0] * q.uy + l[1] * q.ux];     // as it looks on the plan
+                if (door) { const p = doorPoint(o, 0), t = [-n[1], n[0]], w = Math.min(DOOR_M * floor().pxPerMeter, doorLen(o)) / 2; g.lineCap = 'butt'; for (const [c, z] of [[PAPER, 9], [PINE, 5]]) { g.beginPath(); g.moveTo(p.x - t[0] * w, p.y - t[1] * w); g.lineTo(p.x + t[0] * w, p.y + t[1] * w); g.strokeStyle = c; g.lineWidth = z * u; g.stroke(); } }
                 dot(h.x, h.y, R, on ? PINE : PAPER, on ? PAPER : PINE, 2);
                 g.save(); g.translate(h.x, h.y); g.rotate(Math.atan2(n[1], n[0]) + Math.PI); const a = R * 0.5; // points at the opening
                 g.beginPath(); g.moveTo(-a, 0); g.lineTo(a, 0); g.moveTo(a * 0.1, -a * 0.8); g.lineTo(a, 0); g.lineTo(a * 0.1, a * 0.8);
                 g.lineCap = g.lineJoin = 'round'; g.strokeStyle = on ? PAPER : PINE; g.lineWidth = 2 * u; g.stroke(); g.restore();
-                if (on) pill('Walk on here', h.x, h.y, { dx: n[0] * (R / u + 6), dy: n[1] * (R / u + 16), ax: n[0] > 0 ? 0 : n[0] < 0 ? 1 : 0.5 });
+                if (on) pill(door ? 'Door' : end ? 'Start' : 'Walk on here', h.x, h.y, { dx: n[0] * (R / u + 6), dy: n[1] * (R / u + 16), ax: n[0] > 0 ? 0 : n[0] < 0 ? 1 : 0.5 });
             } else if (h.k === 'mid') {
                 const r = 6.5 * big * u; dot(h.x, h.y, r, PAPER, PINE, 1.5);
                 g.beginPath(); g.moveTo(h.x - r * 0.5, h.y); g.lineTo(h.x + r * 0.5, h.y); g.moveTo(h.x, h.y - r * 0.5); g.lineTo(h.x, h.y + r * 0.5); g.strokeStyle = PINE; g.lineWidth = 1.6 * u; g.stroke();
@@ -1089,10 +1142,11 @@ const Editor = (() => {
     function drawBelow(i) {
         const f = floor(), b = data().floors[i - 1], k = f.pxPerMeter / b.pxPerMeter;
         g.save(); g.scale(k, k); g.globalAlpha = 0.2; g.fillStyle = g.strokeStyle = '#24517a'; g.lineCap = g.lineJoin = 'round';
-        for (const w of b.walls) {
+        for (const w of [...b.walls, ...b.restrooms]) {
             g.beginPath();
             if (w.pts) { g.lineWidth = w.thick; w.pts.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)); g.stroke(); }
-            else { const q = box(w); [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, y]) => { const p = at(q, x * q.hw, y * q.hh); g.lineTo(p.x, p.y); }); g.fill(); }
+            else { const q = box(w); [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, y]) => { const p = at(q, x * q.hw, y * q.hh); g.lineTo(p.x, p.y); });
+                if (Math.min(w.w, w.h) < 1.2 * b.pxPerMeter) g.fill(); else { g.closePath(); g.globalAlpha = 0.07; g.fill(); g.globalAlpha = 0.35; g.lineWidth = 1.5 * u / k; g.stroke(); g.globalAlpha = 0.2; } }     // whole rooms only as an outline, or they would tint this floor
         }
         g.globalAlpha = 0.75; g.lineWidth = 2 * u / k; g.setLineDash([6 * u / k, 4 * u / k]);
         for (const c of data().connectors) for (const e of c.ends) if (e.floor === b.id) g.strokeRect(e.x, e.y, e.w, e.h);
@@ -1140,14 +1194,93 @@ const Editor = (() => {
             const o = one(); if (!o) return;
             const b = bounds(o);
             if (d.k === 'size') pill(o.shape === 'round' ? lenText(o.w / m) + ' across' : sizeText(o.w / m, o.h / m), (b.l + b.r) / 2, b.b, { dy: 24 });
+            if (d.k === 'door2') { const p = doorPoint(o, 30 * u), t = o.doorAt * doorLen(o) / m; pill(lenText(Math.min(t, doorLen(o) / m - t)) + ' from the corner', p.x, p.y); }
             if (d.k === 'turn') pill(trim(o.rot || 0, 1) + '°', d.p.x, d.p.y, { dx: 18, ax: 0 });
         }
     }
+    // ---------- names on the plan ----------
+    const LABEL = 11, short = n => n.length > 26 ? n.slice(0, 25).trim() + '…' : n;
+    const textWide = (t, size) => { g.save(); g.font = '600 ' + size + 'px system-ui, -apple-system, "Segoe UI", sans-serif'; const w = g.measureText(t).width; g.restore(); return w; };
+    // Which counters, restrooms and stairs have room for their name next to them, and where.
+    // The others show it when the pointer is over them. All in floor pixels.
+    function namePlaces(f) {
+        const gap = 3 * u, h = (LABEL + 6) * u, list = items(f), out = new Map(), taken = [];
+        const c = canvas(), I = Render.insets || { l: 0, r: 0 }, L = Render.toWorld(I.l || 0, 0).x, R = Render.toWorld((c.clientWidth || 1e5) - (I.r || 0), 0).x;     // a name is never cut off by the edge of the screen
+        for (const { t, o } of list) {
+            if (t === 'wall') continue;     // a name may lie on a wall or a kitchen block
+            const b = bounds(o), pad = t === 'table' ? 0.45 * f.pxPerMeter : 0;
+            taken.push(o.w == null ? { l: b.l - 12 * u, r: b.r + 40 * u, t: b.t - 12 * u, b: b.b + 12 * u } : { l: b.l - pad, r: b.r + pad, t: b.t - pad, b: b.b + pad });
+        }
+        for (const { t, id, o } of list) if (t === 'connector') { // its letter sits at the closed side
+            const N = SIDE[o.side], x = o.x + o.w / 2 - N[0] * o.w / 2, y = o.y + o.h / 2 - N[1] * o.h / 2, block = (x, y, k) => taken.push({ l: x - k, r: x + k, t: y - k, b: y + k });
+            if (conn(id).kind !== 'elevator') { block(x, y, 11 * u); continue; }
+            const H = clamp(f.pxPerMeter / u, 15, 28) * u, X = x - N[0] * (H / 2 + 3 * u), Y = y - N[1] * (H / 2 + 3 * u), d = H / 2 + 9.5 * u; block(X, Y, H / 2 + u); block(X + (N[0] ? 0 : d), Y - (N[0] ? d : 0), 11 * u);     // its sign, with the letter beside it
+        }
+        for (const { t, id, o } of list) {
+            const r = { t, id }; if (!['station', 'restroom', 'connector'].includes(t) || isSel(r)) continue;
+            const b = bounds(o), text = short(nameOf(r)), w = textWide(text, LABEL) + 10, W = w * u, cx = (b.l + b.r) / 2, cy = (b.t + b.b) / 2;
+            const at = { n: [cx - W / 2, b.t - gap - h], s: [cx - W / 2, b.b + gap], w: [b.l - gap - W, cy - h / 2], e: [b.r + gap, cy - h / 2] };
+            // away from where people stand first: behind a counter, at the closed side of a room or a staircase
+            let front = 's'; if (t === 'station') { const q = o.queue[0], x = (q.x - cx) / (b.r - b.l), y = (q.y - cy) / (b.b - b.t); front = Math.abs(x) > Math.abs(y) ? (x > 0 ? 'e' : 'w') : y > 0 ? 's' : 'n'; }
+            else if (o.side && !(o.rot % 360)) front = o.side;
+            for (const k of [OPP[front], ...'snew'.split('').filter(k => k !== front && k !== OPP[front]), front]) {
+                const [x, y] = at[k], q = { l: x, t: y, r: x + W, b: y + h };
+                if (q.l < Math.max(0, L) || q.t < 0 || q.r > Math.min(f.width, R) || q.b > f.height || taken.some(a => hits(a, q))) continue;
+                taken.push(q); out.set(t + id, { ...q, text, x: x + W / 2, y: y + h / 2 }); break;
+            }
+        }
+        return out;
+    }
+    const hits = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+    // A name that something drawn on top would half cover is left out.
+    function clearNames(places, under) {
+        const q = sel.length ? one() : null, over = under ? [under] : [], add = (x, y, w, h) => over.push({ l: x - w * u, r: x + w * u, t: y - h * u, b: y + h * u });
+        if (q) { for (const h of handles()) add(h.x, h.y, 11, 11); if (q.queue) for (const p of [q.queue[0], q.queue[q.queue.length - 1]]) add(p.x, p.y, 60, 30); }
+        for (const [k, p] of places) if (over.some(o => hits(o, p))) places.delete(k);
+    }
+    function drawNames(places) {
+        for (const p of places.values()) {
+            g.save(); g.translate(p.x, p.y); g.scale(u, u); g.font = '600 ' + LABEL + 'px system-ui, -apple-system, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+            const w = g.measureText(p.text).width + 10, h = LABEL + 6; g.fillStyle = 'rgba(255,253,246,0.92)'; g.beginPath(); if (g.roundRect) g.roundRect(-w / 2, -h / 2, w, h, 4); else g.rect(-w / 2, -h / 2, w, h); g.fill();
+            g.fillStyle = INK; g.fillText(p.text, 0, 0.5); g.restore();
+        }
+    }
+    // What the thing under the pointer is called.
+    function hoverText(r) {
+        const o = get(r); if (!o || r.t === 'wall') return '';
+        if (r.t === 'table') return 'Table, ' + plural(DiningEngine.chairSpots({ ...o }, floor().pxPerMeter).length, 'chair');
+        if (r.t === 'connector') { const e = conn(r.id).ends.find(e => e.floor !== floor().id), to = e && Layout.floor(e.floor); return nameOf(r) + (to ? ', to ' + to.name : ''); }
+        return nameOf(r) + (o.closed ? ' (closed)' : '');
+    }
+    function hoverPlace() {
+        const o = get(hover), t = o && hoverText(hover); if (!t) return null;
+        const b = bounds(o), c = canvas(), q = Render.insets || { l: 0, r: 0, t: 0 }, top = Render.toScreen((b.l + b.r) / 2, b.t), half = (textWide(t, 12) + 14) / 2 + 4;
+        const below = top.y - 34 < (q.t || 0), x = clamp(top.x, (q.l || 0) + half, Math.max((q.l || 0) + half, c.clientWidth - (q.r || 0) - half));     // keep it on the screen
+        const X = (b.l + b.r) / 2 + (x - top.x) * u, Y = below ? b.b + 20 * u : b.t - 20 * u;
+        return { text: t, x: X, y: Y, l: X - half * u, r: X + half * u, t: Y - 13 * u, b: Y + 13 * u };
+    }
+    function coversSomething(f, x, y, w, h) { // a rectangle on the screen
+        const p = Render.toWorld(x, y), q = Render.toWorld(x + w, y + h), cx = (p.x + q.x) / 2, cy = (p.y + q.y) / 2, hw = (q.x - p.x) / 2, hh = (q.y - p.y) / 2;
+        const meets = (a, b) => { // does the segment pass through it?
+            let t0 = 0, t1 = 1; const d = [b.x - a.x, b.y - a.y];
+            for (const [s, v, lo, hi] of [[a.x, d[0], p.x, q.x], [a.y, d[1], p.y, q.y]]) { if (Math.abs(v) < 1e-9) { if (s < lo || s > hi) return false; continue; } const u0 = (lo - s) / v, u1 = (hi - s) / v; t0 = Math.max(t0, Math.min(u0, u1)); t1 = Math.min(t1, Math.max(u0, u1)); }
+            return t0 <= t1;
+        };
+        return items(f).some(({ o }) => {
+            if (o.pts) return o.pts.some((b, i) => i && meets(o.pts[i - 1], b));
+            const b = bounds(o), pad = o.w == null ? 0.5 * f.pxPerMeter : 0; return b.l - pad < cx + hw && b.r + pad > cx - hw && b.t - pad < cy + hh && b.b + pad > cy - hh;
+        });
+    }
     function drawScaleBar(f) {
         const c = canvas(); if (!c || !c.clientHeight) return;
-        const per = f.pxPerMeter * scale(), m = [0.5, 1, 2, 5, 10, 20, 50].find(v => v * per >= 60) || 100, q = Render.insets || { l: 12, b: 12 }, a = Render.toWorld(q.l + 8, c.clientHeight - q.b - 14);
-        g.save(); g.translate(a.x, a.y); g.scale(u, u);
-        g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const t = m + ' m (' + feet(m) + ')', w = Math.max(m * per, g.measureText(t).width);
+        const per = f.pxPerMeter * scale(), ft = [1, 2, 5, 10, 20, 50, 100, 200].find(v => v / Layout.FT * per >= 60) || 500, m = ft / Layout.FT, t = ft + ' ft (' + trim(m, 1) + ' m)', q = Render.insets || { l: 12, r: 12, b: 12 };
+        g.save(); g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const wide = Math.max(m * per, g.measureText(t).width), y = c.clientHeight - q.b - 14;
+        // on a phone there is little room: go to the other corner, or away, rather than cover something
+        const spots = c.clientWidth > 820 || tool === 'measure' ? [q.l + 8] : [q.l + 8, c.clientWidth - q.r - 52 - wide].filter((x, i) => x > 0 && !coversSomething(f, x - 7, y - 21, wide + 14, 32));
+        if (!spots.length) { g.restore(); return; }
+        const a = Render.toWorld(spots[0], y);
+        g.translate(a.x, a.y); g.scale(u, u);
+        g.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif'; const w = Math.max(m * per, g.measureText(t).width);
         g.fillStyle = 'rgba(255,253,246,0.88)'; g.beginPath(); if (g.roundRect) g.roundRect(-7, -21, w + 14, 32, 6); else g.rect(-7, -21, w + 14, 32); g.fill();
         g.strokeStyle = g.fillStyle = INK; g.lineWidth = 2; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, 5); g.lineTo(m * per, 5); g.lineTo(m * per, 0); g.stroke();
         g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillText(t, 0, -6); g.restore();
@@ -1159,15 +1292,19 @@ const Editor = (() => {
         const f = data().floors[i]; if (!f) { g.restore(); return; }
         if (showBelow && i > 0) drawBelow(i);
         sel = sel.filter(r => get(r));
-        if (hover && !drag && !touch && !isSel(hover) && (tool === 'select' || (tool === 'line' && hover.t === 'station' && !poly))) { const o = get(hover); if (o) outline(o, PINE, 1.5, [5, 4], 2); }
+        let over = null; if (hover && !drag && !touch && !isSel(hover) && (tool === 'select' || (tool === 'line' && hover.t === 'station' && !poly))) { over = get(hover); if (over) outline(over, PINE, 1.5, [5, 4], 2); }
+        const places = poly || (drag && drag.moved) ? new Map() : namePlaces(f), tip = over && !places.has(hover.t + hover.id) ? hoverPlace() : null;
+        clearNames(places, tip); drawNames(places);
         const s = one('station');
         for (const r of sel) if (!(poly && poly.k === 'line')) outline(get(r), PINE, 2, null, 2);
         const o = one();
         if (o && o.w != null && tool === 'select' && !multi) { const q = frame(o); if (q.hw > q.b.hw + 9 * u || q.hh > q.b.hh + 9 * u) { g.globalAlpha = 0.6; outline({ x: q.b.cx - q.hw, y: q.b.cy - q.hh, w: 2 * q.hw, h: 2 * q.hh, rot: o.rot }, PINE, 1, [3, 3]); g.globalAlpha = 1; } }
         if (s && (tool === 'select' || tool === 'line')) drawLine(s, f);
         g.strokeStyle = GUIDE; g.lineWidth = 1.3 * u; g.beginPath(); for (const q of guides) { g.moveTo(q.x1, q.y1); g.lineTo(q.x2, q.y2); } g.stroke();
+        drawScaleBar(f);
         if (!(drag && drag.moved)) drawHandles(); else if (drag.k === 'pt' && o) for (const p of ptsOf(sel[0], o) || []) dot(p.x, p.y, 6 * u, PINE, PAPER, 2);
-        drawDraft(f); drawScaleBar(f);
+        drawDraft(f);
+        if (tip) pill(tip.text, tip.x, tip.y);
         if (ping) { const t = (performance.now() - ping.t) / 1600; if (t >= 1) ping = null; else { g.globalAlpha = 1 - t; dot(ping.x, ping.y, (12 + 40 * ((t * 2) % 1)) * u, null, GUIDE, 3); g.globalAlpha = 1; redraw(); } }
         g.restore();
     }
@@ -1191,6 +1328,7 @@ const Editor = (() => {
         stairs: icon('<path d="M2.5 16.5h3.8v-3.4h3.8V9.7h3.8V6.3h3.6"/>'),
         elevator: icon('<rect x="3.5" y="2.5" width="13" height="15" rx="1"/><path d="M7 8.5L10 5l3 3.5M7 11.5l3 3.5 3-3.5"/>'),
         measure: icon('<path d="M2.5 13.5l11-11 4 4-11 11z"/><path d="M5.5 10.5l1.6 1.6M8 8l2.2 2.2M10.5 5.5l1.6 1.6"/>'),
+        restroom: icon('<circle cx="5.8" cy="4" r="1.7"/><path d="M3.6 8h4.4v4.6H7V17H4.6v-4.4h-1z"/><circle cx="14.2" cy="4" r="1.7"/><path d="M13 8h2.4l1.8 5.4H15.4V17H13v-3.6h-1.8z"/>'),
         copy: icon('<rect x="6.5" y="6.5" width="10" height="10" rx="1"/><path d="M13.5 3.5h-10v10"/>'),
         trash: icon('<path d="M3.5 5.5h13M8 5.5v-2h4v2M5.5 5.5l.8 11h7.4l.8-11M8.5 8.5v5M11.5 8.5v5"/>'),
         x: icon('<path d="M5 5l10 10M15 5L5 15"/>'), plus: icon('<path d="M10 4v12M4 10h12"/>')
@@ -1207,6 +1345,7 @@ const Editor = (() => {
         ['exit', 'Exit', 'Click just inside the door where students leave.'],
         ['stairs', 'Stairs', 'Drag a rectangle over the stairs on this floor.'],
         ['elevator', 'Elevator', 'Drag a rectangle where the elevator is on this floor.'],
+        ['restroom', 'Restroom', 'Drag a rectangle over the restroom, or click to add a standard one.'],
         ['measure', 'Measure', 'Drag a line along something. Type its real length to set the scale.']
     ];
     const btn = (a, label, o) => { o = o || {}; return `<button type="button" class="ed-btn ${o.cls || ''}" data-a="${a}"${o.v != null ? ` data-v="${esc(o.v)}"` : ''}${o.title ? ` title="${esc(o.title)}" aria-label="${esc(o.title)}"` : ''}${o.off ? ' disabled' : ''}>${o.icon ? ICON[o.icon] : ''}${label ? `<span>${esc(label)}</span>` : ''}</button>`; };
@@ -1215,14 +1354,13 @@ const Editor = (() => {
     const wrap = (label, inner, cls) => `<label class="ed-f ${cls || ''}"><span>${esc(label)}</span>${inner}</label>`;
     function textF(id, label, o) { reg(id, { parse: s => s, fmt: v => v, ...o }); return wrap(label, `<input type="text" data-f="${id}" value="${esc(o.get())}" maxlength="80" autocomplete="off" spellcheck="false">`, o.cls); }
     function numF(id, label, o) {
-        const f = { step: 1, dec: 2, min: -Infinity, max: Infinity, fmt: v => v == null ? '' : trim(v, f.dec), parse: s => {
+        const f = { step: 1, dec: 2, min: -Infinity, max: Infinity, fmt: v => v == null ? '' : o.len ? (o.len === 'in' ? trim(v / 0.0254, 1) + '″' : feet(v)) : trim(v, f.dec), parse: s => {
             if (o.empty !== undefined && !String(s).trim()) return o.empty;
-            const v = o.len ? parseLen(s, o.unit) : /^-?\d*[.,]?\d+\.?$/.test(String(s).trim()) ? +String(s).trim().replace(',', '.') : undefined;
-            const n = v !== undefined && o.len && o.unit === 'cm' ? v * 100 : v;
+            const n = o.len ? parseLen(s, o.len) : /^-?\d*[.,]?\d+\.?$/.test(String(s).trim()) ? +String(s).trim().replace(',', '.') : undefined;     // lengths are in metres here, and shown in feet or inches (len: 'ft' or 'in')
             return n === undefined || !isFinite(n) || n < f.min || n > f.max ? undefined : o.whole ? Math.round(n) : n;
         }, ...o };
         reg(id, f);
-        return wrap(label, `<span class="ed-in"><input type="text" inputmode="${f.min < 0 ? 'text' : 'decimal'}" data-f="${id}" value="${esc(f.fmt(o.get()))}" placeholder="${esc(o.ph || '')}" autocomplete="off">${o.unit ? `<i>${esc(o.unit)}</i>` : ''}</span>`, o.cls);
+        return wrap(label, `<span class="ed-in"><input type="text" inputmode="${f.min < 0 || o.len ? 'text' : 'decimal'}" data-f="${id}" value="${esc(f.fmt(o.get()))}" placeholder="${esc(o.ph || '')}" autocomplete="off">${o.unit ? `<i>${esc(o.unit)}</i>` : ''}</span>`, o.cls);
     }
     function pickF(id, label, options, o) { reg(id, { parse: s => s, fmt: v => v, ...o }); return wrap(label, `<select data-f="${id}">${options.map(([v, t]) => `<option value="${esc(v)}"${String(o.get()) === String(v) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`, o.cls); }
     function tickF(id, label, o) { reg(id, { tick: true, ...o }); return `<label class="ed-tick ${o.cls || ''}"><input type="checkbox" data-f="${id}"${o.get() ? ' checked' : ''}><span>${esc(label)}</span></label>`; }
@@ -1233,13 +1371,13 @@ const Editor = (() => {
     const warn = list => list.map(t => `<p class="ed-warn">${esc(t)}</p>`).join('');
 
     function sizeFields(o, r, cap) { // get() again on every use: undo replaces objects
-        const m = () => floor().pxPerMeter, it = () => get(r), lim = { min: 0.05, max: 200, len: true, unit: 'm', step: 0.1 };
+        const m = () => floor().pxPerMeter, it = () => get(r), lim = { min: 0.05, max: 200.1, len: 'ft', step: 3 };
         const set = (w, h) => resizeCentred(it(), w, h);
         let h = '<div class="ed-3">';
-        if (o.shape === 'round') h += numF('w', 'Across', { ...lim, min: 0.3, get: () => it().w / m(), set: v => set(v * m(), v * m()) });
+        if (o.shape === 'round') h += numF('w', 'Across', { ...lim, min: 0.29, get: () => it().w / m(), set: v => set(v * m(), v * m()) });
         else h += numF('w', (cap || ['Width'])[0], { ...lim, get: () => it().w / m(), set: v => set(v * m(), it().h) }) + numF('h', (cap || [0, 'Depth'])[1], { ...lim, get: () => it().h / m(), set: v => set(it().w, v * m()) });
         if (r.t !== 'connector') h += angleField(r);
-        return h + '</div>' + live('ft', () => it().shape === 'round' ? feet(it().w / m()) + ' across' : feet(it().w / m()) + ' × ' + feet(it().h / m()));
+        return h + '</div>' + live('ft', () => (it().shape === 'round' ? trim(it().w / m(), 2) + ' m across. ' : trim(it().w / m(), 2) + ' × ' + trim(it().h / m(), 2) + ' m. ') + EITHER);
     }
     const angleField = r => numF('rot', 'Angle', { unit: '°', step: 15, dec: 1, min: -720, max: 720, get: () => get(r).rot || 0, set: v => turnTo(get(r), copy(get(r)), v) });
 
@@ -1247,19 +1385,29 @@ const Editor = (() => {
         const it = () => get(r);
         const redrawing = poly && poly.k === 'line';
         let h = head('Station') + textF('name', 'Name', { get: () => it().name, set: v => { it().name = v || 'Station'; } });
-        h += '<div class="ed-2">' + pickF('kind', 'Serves', [['food', 'Food'], ['drinks', 'Drinks'], ['dessert', 'Dessert'], ['dish', 'Dish return']], { get: () => it().kind, set: v => { it().kind = v; }, again: true })
+        h += '<div class="ed-2">' + pickF('kind', 'Serves', [['food', 'Food'], ['drinks', 'Drinks'], ['dessert', 'Dessert'], ['dish', 'Dish return']], { get: () => it().kind, set: v => { it().kind = v; if (v === 'dish') switchStyle(it(), 'counter'); }, again: true })
             + colorF('color', 'Color', { get: () => it().color, set: v => { it().color = v; } }) + '</div>';
         h += tickF('open', 'Open', { get: () => !it().closed, set: v => { it().closed = !v; } });
+        const walk = isWalk(s);
+        if (s.kind !== 'dish') h += '<h4>How people are served</h4>' + seg('style', [['counter', 'At the counter'], ['walkalong', 'They walk along it']], s.style)
+            + (walk ? '<p class="ed-note">Like a salad bar: people start at one end, serve themselves along the counter and leave at the other end.</p>'
+                + '<div class="ed-f"><span>They start at</span>' + seg('startend', [['auto', 'Nearest the line'], ['left', 'Left end'], ['right', 'Right end']], s.startEnd) + '</div>'
+                + '<p class="ed-note">Left and right as you see them when you face the counter. ' + (touch ? 'Tap' : 'Click') + ' an arrow on the plan to swap.</p>' : '')
+            + live('swap', () => swap && swap.id === r.id && swap.key === serving(it()) ? '<p class="ed-said" role="status">' + swap.text + '</p>' : '', 'ed-warns');
         h += '<h4>Line</h4>' + live('room', () => { const i = lineInfo(it(), floor()), W = engineStation(it()), more = W && W.reachable ? Math.floor(W.line.maxS / GAP_M) + 1 - i.room : 0;
             return 'Room for <b>' + plural(i.room, 'person', 'people') + '</b> along the line you drew.' + (more > 0 ? ' If it gets longer it follows the pale dots.' : ''); }, 'ed-text')
-            + live('lwarn', () => warn(lineWarnings(it(), floor())), 'ed-warns');
+            + live('lwarn', () => warn(lineWarnings(it(), floor())), 'ed-warns') + (walk ? live('lfront', () => frontOffer(it(), floor()), 'ed-warns') : '');
         h += btn('redraw', 'Redraw line', { icon: 'line', cls: 'ed-main' });
-        h += '<div class="ed-row">' + btn('shape', 'Straight out', { v: 0 }) + btn('shape', 'Along counter', { v: 1 }) + btn('shape', 'Other way', { v: -1, title: 'Along the counter, the other way' }) + btn('shape', 'Other side', { v: 'side', title: 'Move the line to the next side of the counter' }) + '</div>';
+        h += '<div class="ed-row">' + (walk ? btn('wshape', 'Straight out', { v: 0, title: 'Straight out from the start end' }) + btn('wshape', 'Straight on', { v: 1, title: 'Straight on past the start end' }) + btn('wshape', 'Other side', { v: 'side', title: 'Move the line to the other side of the counter' })
+            : btn('shape', 'Straight out', { v: 0 }) + btn('shape', 'Along counter', { v: 1 }) + btn('shape', 'Other way', { v: -1, title: 'Along the counter, the other way' }) + btn('shape', 'Other side', { v: 'side', title: 'Move the line to the next side of the counter' })) + '</div>';
         h += '<p class="ed-note">Drag a point to move it. ' + (touch ? 'Tap' : 'Click') + ' + to add a corner. ' + (touch ? 'Hold' : 'Right-click') + ' a point to remove it.</p>';
-        h += '<h4>Service</h4><div class="ed-3">' + numF('servers', 'Servers', { whole: true, min: 1, max: 20, get: () => it().servers, set: v => { it().servers = v; } })
-            + numF('mean', 'Per person', { unit: 'sec', min: 1, max: 3600, step: 5, dec: 1, get: () => it().serviceMean, set: v => { it().serviceMean = v; } })
-            + numF('sd', 'Give or take', { unit: 'sec', min: 0, max: 3600, dec: 1, get: () => it().serviceSd, set: v => { it().serviceSd = v; } }) + '</div>'
-            + live('rate', () => 'About <b>' + Math.round(it().servers * 3600 / Math.max(1, it().serviceMean)) + ' people per hour</b> when busy.', 'ed-text');
+        const mean = (label) => numF('mean', label, { unit: 'sec', min: 1, max: 3600, step: 5, dec: 1, get: () => it().serviceMean, set: v => { it().serviceMean = v; } })
+            + numF('sd', 'Give or take', { unit: 'sec', min: 0, max: 3600, dec: 1, get: () => it().serviceSd, set: v => { it().serviceSd = v; } });
+        h += '<h4>Service</h4>' + (walk ? '<div class="ed-2">' + mean('Time from end to end') + '</div>'
+            + live('rate', () => { const q = walkFlow(it(), floor()); return 'Room for about <b>' + plural(q.room, 'person', 'people') + '</b> along the counter at once. About <b>' + q.hour + ' people per hour</b> when busy.'; }, 'ed-text')
+            + '<p class="ed-note">The time is for one person with nobody in the way. People do not overtake, so one slow person holds up everyone behind.</p>'
+            : '<div class="ed-3">' + numF('servers', 'Servers', { whole: true, min: 1, max: 20, get: () => it().servers, set: v => { it().servers = v; } }) + mean('Per person') + '</div>'
+            + live('rate', () => 'About <b>' + Math.round(it().servers * 3600 / Math.max(1, it().serviceMean)) + ' people per hour</b> when busy.', 'ed-text'));
         h += '<h4>Size and position</h4>' + sizeFields(s, r);
         if (s.kind !== 'dish') {
             h += '<h4>Menu</h4><div class="ed-menu">' + s.menu.map((m, i) => {
@@ -1273,6 +1421,35 @@ const Editor = (() => {
         }
         return redrawing ? '' : h;
     }
+    const autoName = n => /^((Men|Women)['’]s restroom|Restroom)( \d+)?$/.test(n);
+    let swap = null;      // what the last change of style did to the numbers: {id, key, text}
+    const serving = s => [s.style, s.servers, s.serviceMean, s.serviceSd].join();
+    const round10 = n => n < 60 ? Math.round(n) : Math.round(n / 10) * 10;
+    function switchStyle(s, style) {
+        if (s.style === style) return;
+        const f = floor(), q = Layout.setStyle(f, s, style, isWalk(s) ? walkFlow(s, f).hour : 0), a = round10(q.before), b = round10(q.after);
+        const now = style === 'walkalong' ? s.serviceMean + ' seconds from end to end' : plural(s.servers, 'server') + ', ' + s.serviceMean + ' seconds per person';
+        swap = { id: s.id, key: serving(s), text: (q.back ? 'Your earlier numbers are back: ' : 'Service is now ') + now + '. That is about <b>' + b + ' people per hour</b>' + (Math.abs(a - b) <= Math.max(5, a * 0.1) ? ', about the same as before.' : ' instead of ' + a + '.') + (q.back ? '' : ' Switch back to get the old numbers again.') };
+    }
+    // How many people fit along the counter, and how many get through in an hour (the engine's own estimate).
+    function walkFlow(s, f) {
+        const W = engineStation(s), L = W && W.track ? W.track.L : Math.max(0, walkOf(s, f).len - 0.5), room = W && W.track ? W.spots.length : Math.floor(L / 0.6 + 1e-6) + 1;
+        return { room, hour: round10(Layout.perHour(f, s, L)) };
+    }
+    function restroomPanel(o, r) {
+        const it = () => get(r), turned = Math.round((o.rot || 0) / 90), as = (v, k) => 'nesw'['nesw'.indexOf(v) + (k & 3) & 3];     // sides are named as they look on the plan
+        return head('Restroom') + textF('name', 'Name', { get: () => it().name, set: v => { it().name = v || 'Restroom'; } })
+            + '<div class="ed-f"><span>Who can use it</span>' + seg('wckind', [['men', 'Men'], ['women', 'Women'], ['all', 'Anyone']], o.kind) + '</div>'
+            + live('wcwarn', () => { const L = issues().filter(q => q.ref === r.id).map(q => q.msg), b = L.length ? '' : doorBlock(it(), floor()); return warn(b ? [...L, 'The door opens onto ' + b + '. Drag it to a spot with open floor in front.'] : L); }, 'ed-warns')
+            + '<h4>Door</h4>' + seg('wcside', [...'nesw'].map(s => [as(s, -turned), SIDE_NAME[s]]), o.side)
+            + slideF('doorat', 'Position along the wall', { get: () => it().doorAt, set: v => placeDoor(it(), floor().pxPerMeter, it().side, v) })
+            + '<p class="ed-note">Or drag the door along the wall on the plan.</p>'
+            + '<h4>Use</h4><div class="ed-2">' + numF('stalls', 'Stalls', { whole: true, min: 1, max: 100, get: () => it().stalls, set: v => { it().stalls = v; } })
+            + numF('mean', 'Average time', { unit: 'sec', min: 5, max: 3600, step: 10, dec: 0, get: () => it().meanSec, set: v => { it().meanSec = v; } }) + '</div>'
+            + live('wcrate', () => 'Up to <b>' + Math.round(it().stalls * 3600 / it().meanSec) + ' people per hour</b>. The others line up outside the door.', 'ed-text')
+            + (Layout.settings.pRestroom != null ? live('wcshare', () => Layout.settings.pRestroom > 0 ? Math.round(Layout.settings.pRestroom * 100) + '% of students go once during a visit. You can change that in Setup.' : 'Setup says that no student goes to the restroom.') : '')
+            + '<h4>Size and position</h4>' + sizeFields(o, r);
+    }
     function tablePanel(t, r) {
         const it = () => get(r), chairs = () => DiningEngine.chairSpots({ ...it() }, floor().pxPerMeter).length, fit = () => DiningEngine.chairSpots({ ...it(), seats: 0 }, floor().pxPerMeter).length;
         const on = t.sides || 'nesw';
@@ -1285,17 +1462,18 @@ const Editor = (() => {
     function wallPanel(w, r) {
         const it = () => get(r), m = () => floor().pxPerMeter;
         let h = head('Wall');
-        if (w.stairwell) {
+        if (w.stairwell && data().connectors.some(c => c.kind === 'stairs' && c.ends.some(e => e.floor === floor().id && touching(e, w, 0.3 * m())))) h += '<p class="ed-note">This is the part of the staircase that nobody walks on here.</p>';
+        else if (w.stairwell) {
             const up = data().floors[floorNo() + 1];
             h += `<div class="ed-card"><p>The plan shows a staircase here. It is blocked off for now.</p>${up ? btn('stairwall', 'Make it working stairs', { icon: 'stairs', cls: 'ed-main' }) : btn('addfloor', 'Add a floor above', { icon: 'plus', cls: 'ed-main' })}</div>`;
         }
-        if (w.pts) return h + '<div class="ed-2">' + numF('thick', 'Thickness', { unit: 'cm', len: true, min: 2, max: 500, step: 5, dec: 0, get: () => it().thick / m() * 100, set: v => { it().thick = v / 100 * m(); } })
+        if (w.pts) return h + '<div class="ed-2">' + numF('thick', 'Thickness', { len: 'in', min: 0.02, max: 5, step: 1, get: () => it().thick / m(), set: v => { it().thick = v * m(); } })
             + live('wlen', () => 'Total length<br><b>' + lenText(lineLen(it().pts) / m()) + '</b>', 'ed-text ed-low') + '</div><p class="ed-note">Drag a corner to move it. ' + (touch ? 'Tap' : 'Click') + ' + to add one. ' + (touch ? 'Hold' : 'Right-click') + ' a corner to remove it.</p>';
         const thin = w.w < w.h ? 'w' : 'h', long = thin === 'w' ? 'h' : 'w';     // fixed now, so typing cannot swap them
         const set = (k, v) => { const o = it(), n = { w: o.w, h: o.h, [k]: v }; resizeCentred(o, n.w, n.h); };
-        return h + '<div class="ed-3">' + numF('long', 'Length', { unit: 'm', len: true, min: 0.05, max: 300, step: 0.1, get: () => it()[long] / m(), set: v => set(long, v * m()) })
-            + numF('thin', 'Thickness', { unit: 'cm', len: true, min: 2, max: 30000, step: 5, dec: 0, get: () => it()[thin] / m() * 100, set: v => set(thin, v / 100 * m()) }) + angleField(r) + '</div>'
-            + live('ft', () => feet(it()[long] / m()) + ' × ' + feet(it()[thin] / m()));
+        return h + '<div class="ed-3">' + numF('long', 'Length', { len: 'ft', min: 0.05, max: 300.1, step: 3, get: () => it()[long] / m(), set: v => set(long, v * m()) })
+            + numF('thin', 'Thickness', { len: w[thin] / m() < 0.6 ? 'in' : 'ft', min: 0.02, max: 300.1, step: w[thin] / m() < 0.6 ? 1 : 3, get: () => it()[thin] / m(), set: v => set(thin, v * m()) }) + angleField(r) + '</div>'
+            + live('ft', () => trim(it()[long] / m(), 2) + ' × ' + trim(it()[thin] / m(), 2) + ' m. ' + EITHER);
     }
     function doorPanel(e, r) {
         const it = () => get(r), all = () => data().floors.flatMap(f => f.entrances);
@@ -1310,7 +1488,7 @@ const Editor = (() => {
         return head(lift ? 'Elevator' : 'Stairs') + textF('name', 'Name', { get: () => it().name, set: v => { it().name = v || (lift ? 'Elevator' : 'Stairs'); } })
             + `<div class="ed-card"><p>Connects <b>${esc(here0.name)}</b> with <b>${esc(o.name)}</b>.</p>${btn('otherend', 'Go to the other end', { cls: 'ed-main' })}</div>`
             + live('cwarn', () => warn(issues().filter(q => q.ref === r.id).map(q => q.msg + (q.floor != null && q.floor !== floorNo() && data().floors[q.floor] ? ' (on ' + data().floors[q.floor].name + ')' : ''))), 'ed-warns')
-            + '<h4>Open side on this floor</h4><p class="ed-note">Where people step on and off. Leave about 1 m of clear floor in front.</p>' + seg('cside', [...'nesw'].map(s => [s, SIDE_NAME[s]]), e.side)
+            + '<h4>Open side on this floor</h4><p class="ed-note">Where people step on and off. Leave about 3 feet (1 m) of clear floor in front.</p>' + seg('cside', [...'nesw'].map(s => [s, SIDE_NAME[s]]), e.side)
             + '<h4>How it runs</h4><div class="ed-2">' + pickF('dir', 'Direction', [['both', 'Both ways'], ['up', 'Up only'], ['down', 'Down only']], { get: () => it().dir, set: v => { it().dir = v; } })
             + numF('travel', 'Travel time', { unit: 'sec', min: 0, max: 600, empty: 0, ph: 'Auto', dec: 0, fmt: v => v ? trim(v, 0) : '', get: () => it().travelSec, set: v => { it().travelSec = v; } })
             + (lift ? numF('cap', 'People per trip', { whole: true, min: 1, max: 40, get: () => it().capacity, set: v => { it().capacity = v; } }) : '') + '</div>'
@@ -1319,7 +1497,7 @@ const Editor = (() => {
     }
     function groupPanel() {
         const n = {}; for (const r of sel) n[r.t] = (n[r.t] || 0) + 1;
-        const names = { station: 'station', table: 'table', wall: 'wall', entrance: 'entrance', exit: 'exit', connector: 'stairs or elevator' };
+        const names = { station: 'station', table: 'table', wall: 'wall', entrance: 'entrance', exit: 'exit', restroom: 'restroom', connector: 'stairs or elevator' };
         return head(plural(sel.length, 'item') + ' selected') + `<p class="ed-text">${esc(Object.keys(n).map(t => t === 'connector' ? n[t] + ' stairs or elevators' : plural(n[t], names[t])).join(', '))}</p>`
             + '<h4>Line up</h4><div class="ed-grid3">' + [['l', 'Left'], ['cx', 'Center'], ['r', 'Right'], ['t', 'Top'], ['cy', 'Middle'], ['b', 'Bottom']].map(([v, t]) => btn('align', t, { v })).join('') + '</div>'
             + (sel.length > 2 ? '<div class="ed-row">' + btn('align', 'Even gaps across', { v: 'dx' }) + btn('align', 'Even gaps down', { v: 'dy' }) + '</div>' : '');
@@ -1352,7 +1530,7 @@ const Editor = (() => {
         return '';
     }
     function polyPanel() {
-        if (poly.k === 'line') { const s = get({ t: 'station', id: poly.id }), n = poly.pts.length; return `<div class="ed-card"><h3>Line for ${esc(s ? s.name : '')}</h3><p>${say(n ? 'Now click each corner, working back from the front. Double-click or press Enter to finish.' : 'Click where the first person stands, about 1 m in front of the counter.')}</p>`
+        if (poly.k === 'line') { const s = get({ t: 'station', id: poly.id }), n = poly.pts.length; return `<div class="ed-card"><h3>Line for ${esc(s ? s.name : '')}</h3><p>${say(n ? 'Now click each corner, working back from the front. Double-click or press Enter to finish.' : s && isWalk(s) ? 'Click where the first person stands, about 3 feet (1 m) from ' + (s.startEnd === 'auto' ? 'the end of the counter' : 'the ' + s.startEnd + ' end of the counter,') + ' where people should start.' : 'Click where the first person stands, about 3 feet (1 m) in front of the counter.')}</p>`
             + (n > 0 ? live('proom', () => { const q = get({ t: 'station', id: poly && poly.id }); if (!q) return ''; const i = lineInfo(q, floor()); return 'Room for <b>' + plural(i.room, 'person', 'people') + '</b> so far.' + (i.hit ? ` <span class="ed-red">It runs into ${esc(i.hit.what)}.</span>` : ''); }, 'ed-text') : '')
             + `<div class="ed-row">${btn('finish', 'Finish', { cls: 'ed-main', off: n < 2 })}${btn('back', 'Undo last point', { off: !n })}${btn('close', 'Cancel')}</div></div>`; }
         return `<div class="ed-card"><h3>Drawing a wall</h3><p>${say('Click each corner. Click the first point again to close the shape. Hold Shift for straight and diagonal lines.')}</p><div class="ed-row">${btn('finish', 'Finish', { cls: 'ed-main', off: poly.pts.length < 2 })}${btn('back', 'Undo last point')}${btn('close', 'Cancel')}</div></div>`;
@@ -1389,7 +1567,7 @@ const Editor = (() => {
             if (card) h += cardPanel();
             if (poly) return h + polyPanel();
             if (sel.length > 1) h += groupPanel();
-            else if (sel.length === 1) { const r = sel[0], o = get(r); h += { station: stationPanel, table: tablePanel, wall: wallPanel, entrance: doorPanel, exit: doorPanel, connector: connPanel }[r.t](o, r); }
+            else if (sel.length === 1) { const r = sel[0], o = get(r); h += { station: stationPanel, restroom: restroomPanel, table: tablePanel, wall: wallPanel, entrance: doorPanel, exit: doorPanel, connector: connPanel }[r.t](o, r); }
             return h;
         });
         put('main', html);
@@ -1406,8 +1584,9 @@ const Editor = (() => {
             if (F.image.src) h += '<div class="ed-2">' + tickF('fl.vis', 'Show it', { get: () => f().image.visible, set: v => { f().image.visible = v; } }) + slideF('fl.op', 'Strength', { get: () => f().image.opacity, set: v => { f().image.opacity = v; } }) + '</div>';
             h += '<h4>Scale and size</h4>' + live('f.size', () => 'This floor is <b>' + esc(sizeText(f().width / f().pxPerMeter, f().height / f().pxPerMeter)) + '</b>.', 'ed-text');
             h += '<div class="ed-row">' + btn('tool', 'Measure to set the scale', { v: 'measure', icon: 'measure' }) + '</div>';
-            if (!F.image.src) h += '<div class="ed-2">' + numF('fl.w', 'Width', { unit: 'm', len: true, min: 3, max: 400, dec: 1, get: () => f().width / f().pxPerMeter, set: v => growRoom(f(), v * f().pxPerMeter, f().height) }) + numF('fl.h', 'Depth', { unit: 'm', len: true, min: 3, max: 400, dec: 1, get: () => f().height / f().pxPerMeter, set: v => growRoom(f(), f().width, v * f().pxPerMeter) }) + '</div>';
-            h += numF('fl.ppm', 'Plan pixels per meter', { min: Layout.minScale(F.width, F.height), why: () => 'Use a number from ' + trim(Layout.minScale(f().width, f().height), 2) + ' to 500. A smaller one would make this floor bigger than any building.', max: 500, dec: 2, get: () => f().pxPerMeter, set: v => { f().pxPerMeter = v; }, cls: 'ed-side' });
+            if (!F.image.src) h += '<div class="ed-2">' + numF('fl.w', 'Width', { len: 'ft', min: 2.99, max: 400.1, step: 12, get: () => f().width / f().pxPerMeter, set: v => growRoom(f(), v * f().pxPerMeter, f().height) }) + numF('fl.h', 'Depth', { len: 'ft', min: 2.99, max: 400.1, step: 12, get: () => f().height / f().pxPerMeter, set: v => growRoom(f(), f().width, v * f().pxPerMeter) }) + '</div>';
+            if (F.image.src) h += numF('fl.real', 'Real width of the whole picture', { len: 'ft', min: F.width / 500, max: F.width / Layout.minScale(F.width, F.height) * 1.0001, step: 12, why: () => 'Type a width from ' + feet(f().width / 500) + ' to ' + lenText(f().width / Layout.minScale(f().width, f().height)) + '.', get: () => f().width / f().pxPerMeter, set: v => { f().pxPerMeter = Math.max(Layout.minScale(f().width, f().height), f().width / v); } });
+            h += '<p class="ed-note">' + EITHER + '</p>';
             h += '<h4>Floors</h4>' + btn('addfloor', 'Add a floor', { icon: 'plus' });
             if (n > 1) h += '<div class="ed-row">' + btn('floormove', 'Move up', { v: 1, off: i === n - 1 }) + btn('floormove', 'Move down', { v: -1, off: i === 0 }) + '</div>'
                 + (confirmDelete ? `<div class="ed-card ed-danger"><p>Delete ${esc(F.name)} and everything on it, including its stairs?</p><div class="ed-row">${btn('floordelyes', 'Delete floor', { cls: 'ed-red-btn' })}${btn('floordelno', 'Keep it')}</div></div>` : btn('floordel', 'Delete this floor', { icon: 'trash' }));
@@ -1473,7 +1652,8 @@ const Editor = (() => {
         else if (ev.key === 'Enter') { if (n.dataset.f === 'scale.len') act('setscale'); else if (n.dataset.f === 'af.name') { act('makefloor'); } else n.blur(); ev.preventDefault(); }
         else if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && f.step && !f.tick && n.type === 'text') {
             const c = f.parse(n.value), by = (ev.key === 'ArrowUp' ? 1 : -1) * f.step * (ev.shiftKey ? 10 : 1); if (c === undefined) return;
-            const v = clamp(+((c || 0) + by).toFixed(4), f.min, f.max); n.value = trim(v, f.dec); n.dispatchEvent(new Event('input', { bubbles: true })); ev.preventDefault();
+            if (f.len) n.value = f.fmt(clamp(Math.round(c / 0.0254 + by) * 0.0254, Math.max(0.0254, f.min), f.max));     // steps of whole inches
+            else n.value = trim(clamp(+((c || 0) + by).toFixed(4), f.min, f.max), f.dec); n.dispatchEvent(new Event('input', { bubbles: true })); ev.preventDefault();
         }
     }
 
@@ -1500,6 +1680,15 @@ const Editor = (() => {
                 const side = frontSide(o), next = v === 'side' ? 'nesw'['nesw'.indexOf(side) + 1 & 3] : side;
                 o.queue = lineShape(f, o, next, v === 'side' ? 0 : +v); selPt = -1; commit(); renderMain(); break;
             }
+            case 'wshape': {
+                const w = walkOf(o, f), side = v === 'side' ? OPP[w.side] : w.side;
+                o.queue = Layout.walkLine(f, o, side, v === 'side' && o.startEnd === 'auto' ? { left: 'right', right: 'left' }[w.end] : w.end, v === 'side' ? 0 : +v); selPt = -1; commit(); renderMain(); break;
+            }
+            case 'style': if (o.style !== v) { switchStyle(o, v); selPt = -1; commit(); renderMain(); } break;
+            case 'startend': if (v === 'auto') { o.startEnd = 'auto'; commit(); renderMain(); } else flipWalk(v); break;
+            case 'tofront': o.queue[0] = clampPt(walkOf(o, f).front, f); selPt = -1; commit(); renderMain(); break;
+            case 'wckind': if (o.kind !== v) { if (autoName(o.name)) { o.name = ''; o.name = Layout.restroomName(v); } o.kind = v; commit(); renderMain(); } break;
+            case 'wcside': if (o.side !== v) { placeDoor(o, f.pxPerMeter, v, 0.5); commit(); renderMain(); } break;
             case 'dishadd': o.menu.push({ name: 'New item', veg: 'meat', gf: false, halal: false, pop: 1 }); commit(); renderMain(); focusField('m' + (o.menu.length - 1) + 'n'); break;
             case 'dishdel': o.menu.splice(+v, 1); commit(); renderMain(); break;
             case 'shape2': { if (o.shape === v) break; if (v === 'round') { const s = Math.max(o.w, o.h) > 2 * Math.min(o.w, o.h) ? 1.2 * f.pxPerMeter : Math.max(o.w, o.h); resizeCentred(o, s, s); } o.shape = v; remember(o); commit(); renderMain(); break; }
@@ -1546,8 +1735,9 @@ const Editor = (() => {
     function addFloor(link) {
         if (app().mode && App.mode !== 'edit' && App.setMode) App.setMode('edit');
         cancel(); dropPoly(); flush(); tool = 'select'; sel = [];
-        const n = data().floors.length;
-        card = { k: 'addFloor', name: n === 1 ? 'Second floor' : n === 2 ? 'Third floor' : 'Floor ' + (n + 1), copy: false, image: null, link: link && link.kind ? link : null };
+        const names = new Set(data().floors.map(f => f.name)); let n = data().floors.length, name = n === 1 ? 'Second floor' : n === 2 ? 'Third floor' : 'Floor ' + (n + 1);
+        while (names.has(name)) name = 'Floor ' + ++n;
+        card = { k: 'addFloor', name, copy: false, image: null, link: link && link.kind ? link : null };
         renderAll(); toTop(); focusField('af.name');
     }
     function mount(node) {

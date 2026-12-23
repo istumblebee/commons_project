@@ -1,12 +1,15 @@
 'use strict';
 /*
- * DefaultLayouts - the dining hall traced from assets/floorplan.png (3125 x 2600 px),
- * as version 3 layouts (schema: docs/ARCHITECTURE.md). No dependencies.
+ * DefaultLayouts - Malkin Sacks Commons as version 3 layouts (schema:
+ * docs/ARCHITECTURE.md). No dependencies.
  *
- *   DefaultLayouts.commons()   one floor, exactly what the plan shows
- *   DefaultLayouts.twoFloor()  the same hall plus an INVENTED upstairs
+ *   DefaultLayouts.commons()          both dining floors
+ *   DefaultLayouts.secondFloorOnly()  just the floor traced from assets/floorplan.png
  *
  * Every call builds a new object, so callers may modify the result.
+ *
+ * The SECOND floor is measured from the plan. The FIRST floor is a reconstruction; see
+ * the comment on firstFloor() for which parts are known and which are guesses.
  *
  * HOW IT WAS TRACED
  * Counters, tables and walls were measured from the pixels by colour, not placed by
@@ -49,11 +52,11 @@ const DefaultLayouts = (() => {
             rot, shape: shape || 'rect', seats, sides: sides || 'nesw'
         });
 
-    const station = (id, name, color, kind, box, servers, serviceMean, serviceSd, queue, menu) => ({
+    const station = (id, name, color, kind, box, servers, serviceMean, serviceSd, queue, menu, extra) => Object.assign({
         id: 'st-' + id, name, color, kind,
         x: box[0], y: box[1], w: box[2], h: box[3], rot: 0,
         servers, serviceMean, serviceSd, closed: false, queue, menu
-    });
+    }, extra);
 
     const dish = (name, veg, gf, halal, pop) => ({ name, veg, gf, halal, pop });
     const drinksMenu = () => [dish('Fountain Drink', 'vegan', true, true, 2)];
@@ -66,13 +69,16 @@ const DefaultLayouts = (() => {
     // landing marked with a dark green strip.
     const LEFT = { x: 817, w: 131, top: 785, landing: 989, bottom: 1187 };
     const RIGHT = { x: 2388, w: 141, top: 765, landing: 967, bottom: 1178 };
-    const ELEVATOR = { x: 2488, y: 1260, w: 70, h: 80 };
+    const ELEVATOR = { x: 1145, y: 2120, w: 92, h: 94 };   // the one drawn at the end of the back corridor
+
+    // The wide staircase in the atrium: top step at x = 1560, foot at x = 1998.
+    const GRAND = { high: { x: 1560, y: 329, w: 139, h: 83 }, low: { x: 1847, y: 329, w: 151, h: 83 } };
 
     const lowerFlight = f => ({ x: f.x, y: f.landing, w: f.w, h: f.bottom - f.landing });
     const upperFlight = f => ({ x: f.x, y: f.top, w: f.w, h: f.landing - f.top });
 
-    // ------------------------------------------------------------------ main floor
-    function mainFloor() {
+    // ------------------------------------------------------------------ second floor
+    function secondFloor() {
         const walls = [], tables = [];
         const R = (...a) => rectWall(walls, ...a);
         const L = (...a) => lineWall(walls, ...a);
@@ -129,8 +135,14 @@ const DefaultLayouts = (() => {
         R('ice-s-back', 767, 1571, 60, 56);
         R('cabinet', 722, 1627, 45, 114);
 
-        // --- closes off restrooms, service rooms and the right-hand building ---
-        L('service-west', 8, P(771, 2411, 771, 1631, 1153, 1631));
+        // --- back corridor: opens onto the seating at x = 769 between y = 1972 and 2066,
+        //     passes both restroom doors and ends in the elevator lobby. The two small
+        //     alcoves are on the plan (probably drinking fountains). ---
+        L('service-north', 8, P(1153, 1631, 771, 1631, 771, 1968, 1141, 1968, 1141, 2116));
+        L('service-south-west', 8, P(771, 2411, 771, 2070, 803, 2070, 803, 2092, 887, 2092, 887, 2070, 912, 2070,
+            912, 2092, 947, 2092, 947, 2070, 967, 2070, 967, 2230, 1141, 2230, 1141, 2218));
+
+        // --- closes off the service rooms and the right-hand building ---
         L('service-south', 8, P(1324, 2067, 2019, 2067));
         L('service-east', 8, P(2183, 1631, 2563, 1631));
         L('outer-east', 8, P(2563, 1631, 2563, 1178));  // the entrance doors are in this wall
@@ -172,11 +184,12 @@ const DefaultLayouts = (() => {
         T(1473.5, 269, SMALL, 34, 0, 2, 'ew');
         T(1576.5, 240, 48, 48, 45, 4, 'nesw', 'round');
 
-        // Double row of two-tops along the slanted wall north of the centre room.
+        // Double row of two-tops along the slanted wall north of the centre room. The last two
+        // of the lower row are moved up 0.2 and 0.4 m so that people can walk past them.
         for (const [x, y] of [[1205.4, 604.5], [1318.5, 621.2], [1429.4, 638.1], [1540.2, 651.1], [1649.5, 666],
             [1761.5, 683.8], [1873.7, 698.5], [1985.4, 711.7], [2101.1, 729.9],
             [1198.3, 660.3], [1311.3, 677.2], [1422.3, 693.9], [1533, 707.1], [1642.2, 722],
-            [1754, 739.8], [1866.6, 754.3], [1978.3, 767.7], [2095.7, 782],
+            [1754, 739.8], [1866.6, 754.3], [1978.3, 757.7], [2095.7, 762],
             [2305.7, 763.5]]) T(x, y, SMALL, SMALL, 7.7, 2, 'ew');
 
         // Centre room: booths down the left wall and along the bottom wall.
@@ -228,15 +241,16 @@ const DefaultLayouts = (() => {
                     dish('Marinara Penne', 'vegan', false, true, 2),
                     dish('GF Pasta Marinara', 'vegan', true, true, 1)
                 ]),
-            // Salad: the line runs up the east aisle beside the grill kitchen.
-            station('salad', 'Salad Bar', '#39d5e8', 'food', [1428, 1959, 525, 47], 4, 60, 25,
-                P(1893, 1903, 1893, 1595), [
+            // Salad: the line comes down the east aisle to the east end of the bar. People
+            // serve themselves along it and leave at the west end.
+            station('salad', 'Salad Bar', '#39d5e8', 'food', [1428, 1959, 525, 47], 1, 120, 35,
+                P(1935, 1890, 1897, 1850, 1893, 1595), [
                     dish('Build-Your-Own Salad', 'vegan', true, true, 3),
                     dish('Grilled Chicken Topper', 'meat', true, true, 1)
-                ]),
-            // True Balance: the line turns into the dead-end corner beside the salad bar.
+                ], { style: 'walkalong', startEnd: 'left' }),
+            // True Balance: the line runs north up the aisle, clear of the salad bar's west end.
             station('truebalance', 'True Balance', '#9b59f0', 'food', [1326, 1880, 47, 58], 1, 50, 15,
-                P(1424, 1908, 1400, 1960, 1400, 2030, 1350, 2030), [
+                P(1424, 1893, 1400, 1860, 1398, 1640), [
                     dish('Allergen-Free Plate', 'vegan', true, true, 2)
                 ]),
             station('drinks-south', 'Drinks South', '#f4e93c', 'drinks', [830, 1575, 278, 55], 3, 18, 6,
@@ -252,112 +266,193 @@ const DefaultLayouts = (() => {
         ];
 
         return {
-            id: 'fl-main', name: 'Main floor', width: W, height: H, pxPerMeter: PX_PER_M,
+            id: 'fl-main', name: 'Second floor', width: W, height: H, pxPerMeter: PX_PER_M,
             image: { src: '../assets/floorplan.png', opacity: 0.85, visible: true },
             walls, stations, tables,
+            // Doors are where each room's entry lobby meets the back corridor.
+            restrooms: [
+                { id: 'wc-men', name: "Men's restroom", kind: 'men', x: 780, y: 1664, w: 188, h: 304, rot: 0, side: 's', doorAt: 0.3, stalls: 6, meanSec: 120 },
+                { id: 'wc-women', name: "Women's restroom", kind: 'women', x: 978, y: 1664, w: 140, h: 304, rot: 0, side: 's', doorAt: 0.17, stalls: 5, meanSec: 170 }
+            ],
             // Just inside the pink doors, 1.6 m apart so that the two streams separate.
-            entrances: [{ id: 'en-main', name: 'Main Entrance', x: 2505, y: 1456, weight: 1 }],
-            exits: [{ id: 'ex-main', name: 'Main Exit', x: 2505, y: 1536 }]
+            entrances: [{ id: 'en-main', name: 'LBC Entrance', x: 2505, y: 1456, weight: 2 }],
+            exits: [{ id: 'ex-main', name: 'LBC Exit', x: 2505, y: 1536 }]
         };
     }
 
-    // ------------------------------------------------------------------ upstairs
-    // INVENTED. Nobody has given us a plan of the real second floor. The stairs and the
-    // elevator are directly above their ground-floor positions; the rest is made up.
-    function sampleUpstairs() {
+    // ------------------------------------------------------------------ first floor
+    // We have no complete plan of this floor. It is put together from three things:
+    //
+    // DRAWN   The published kitchen drawing of the first floor covers y > 1540. The
+    //         matching second-floor drawing lines up with our plan to a few pixels, so
+    //         counters, kitchens, the dish window and the drinks wall are placed from it.
+    // PHOTOS  The courtyard doors in the east glass wall, the big staircase, the tall
+    //         counter tables beside it, planters, white four-tops, and the rows of long
+    //         tables in the double-height west side. Also that Garden is the centre
+    //         island, Grilled faces it from the east and Simmered is on the back wall.
+    // GUESSED Which counters are Hearth, Crafted and Carved; restrooms; how you reach the
+    //         elevator; exact table positions and count (about 1,050 published seats less
+    //         the 536 upstairs); serving times; how many people use each entrance.
+    //
+    // Station names are the ones used when the building opened in 2019.
+    function firstFloor() {
         const walls = [], tables = [];
-        const R = (id, ...a) => rectWall(walls, 'up-' + id, ...a);
-        const L = (id, ...a) => lineWall(walls, 'up-' + id, ...a);
+        const R = (id, ...a) => rectWall(walls, '1-' + id, ...a);
+        const L = (id, ...a) => lineWall(walls, '1-' + id, ...a);
+        const glass = y => 240 - (y - 770) * 0.0891;     // x of the west window wall
 
-        L('outer', 12, P(700, 560, 2640, 560, 2640, 1656, 700, 1656, 700, 560));
+        L('outer', 10, P(2565, 1624, 2565, 245, 1677, 190, 967, 141, 104, 82, 240, 770, 86, 2505, 786, 2505));
+        L('outer-south', 10, P(1142, 2505, 1245, 2505, 1245, 2400));
 
-        // People come up the lower flight, cross the landing and step off at the north
-        // end of the upper flight. The lower flight is an opening in this floor.
-        R('stairs-left-w', LEFT.x - 10, LEFT.top, 10, LEFT.bottom - LEFT.top);
-        R('stairs-left-e', LEFT.x + LEFT.w, LEFT.top, 10, LEFT.bottom - LEFT.top);
-        const l = lowerFlight(LEFT), r = lowerFlight(RIGHT);
-        R('stairs-left-opening', l.x, l.y, l.w, l.h, { stairwell: 'left' });
-        R('stairs-right-w', RIGHT.x - 10, RIGHT.top, 10, RIGHT.bottom - RIGHT.top);
-        R('stairs-right-e', RIGHT.x + RIGHT.w, RIGHT.top, 10, RIGHT.bottom - RIGHT.top);
-        R('stairs-right-opening', r.x, r.y, r.w, r.h, { stairwell: 'right' });
-        R('elevator-shaft', ELEVATOR.x + ELEVATOR.w, ELEVATOR.y, 76, ELEVATOR.h);
+        // --- stairs. The flight people step onto is a connector; the rest is solid. ---
+        for (const [side, f] of [['left', LEFT], ['right', RIGHT]]) {
+            const under = lowerFlight(f);
+            R('stairs-' + side + '-w', f.x - 10, f.top, 10, f.bottom - f.top);
+            R('stairs-' + side + '-e', f.x + f.w, f.top, 10, f.bottom - f.top);
+            R('stairs-' + side + '-under', under.x, under.y, under.w, under.h, { stairwell: side });
+        }
+        R('stairs-big-under', 1675, 329, GRAND.low.x - 1675, 83, { stairwell: 'top' });
+        R('stairs-big-terrace', 1675, 205, 323, 124);     // raised landings with their own tables
+        R('column-a', 1068, 703, 74, 74);
+        R('column-b', 1068, 703, 74, 74, { rot: 45 });
 
-        const T = tableMaker(tables, 'up-tb-');
-        for (const x of [1200, 1550, 1900]) T(x, 720, 250, 50, 0, 16, 'ns');                        // 48 seats
-        for (const y of [920, 1090]) for (const x of [1150, 1330, 1510]) T(x, y, 62, 62, 0, 6, 'nesw', 'round'); // 36
-        for (const y of [920, 1090]) for (const x of [1760, 1950]) T(x, y, 60, 60, 0, 4, 'nesw');   // 16
-        for (let i = 0; i < 10; i++) T(1070 + i * 125, 1290, 36, 36, 0, 2, 'ew');                    // 20
+        // --- kitchens and service rooms, from the drawing ---
+        R('service-west', 765, 1624, 180, 451);           // stairs down to the street level, a small room
+        R('dish-side', 945, 1624, 45, 40);
+        R('dish-room', 945, 1664, 163, 411);
+        R('dish-room-south', 808, 2075, 337, 325);
+        R('drinks-n', 765, 2075, 43, 30);
+        R('drinks-s', 765, 2395, 43, 5);
+        R('west-kitchen-nw', 1094, 1624, 71, 50);
+        R('west-kitchen', 1108, 1674, 227, 401);
+        R('west-kitchen-ne', 1330, 1624, 55, 8);
+        R('west-kitchen-se', 1335, 1980, 50, 95);
+        R('garden-core', 1578, 1680, 237, 280);
+        R('garden-sw', 1528, 1830, 50, 130);
+        R('grilled-north', 1955, 1624, 438, 50);
+        R('grilled-kitchen', 2010, 1674, 383, 401);
+        R('grilled-sw', 1955, 1980, 55, 95);
+        R('lift-north', 1145, 2075, 100, 45);
+        R('lift-side', ELEVATOR.x + ELEVATOR.w, 2120, 8, 280);
+        R('back-w', 1245, 2072, 143, 50);
+        R('back-mid', 1628, 2072, 87, 50);
+        R('back-e', 1955, 2072, 438, 50);
+        R('prep-kitchen', 1245, 2122, 1148, 278);
+        R('service-east', 2393, 1624, 172, 776);
+
+        // --- planters beside the seating under the second floor ---
+        R('planter-1', 930, 458, 250, 24);
+        R('planter-2', 1262, 458, 230, 24);
+
+        const T = tableMaker(tables, '1-tb-');
+        // Double-height west side: rows of long tables, 10 a side.
+        for (let y = 1010; y <= 2090; y += 120) T(Math.round(glass(y) + 198), y, 300, 50, 0, 20, 'ns');
+        // North-west corner and the area behind the big staircase: four-tops.
+        for (const y of [260, 380, 500, 620]) for (const x of [330, 450, 570, 690]) T(x, y, 48, 48, 0, 4, 'nesw');
+        for (const y of [250, 370, 570]) for (const x of [960, 1080, 1200, 1320, 1440]) T(x, y, 48, 60, 0, 4, 'ew');
+        // Atrium: two tall counter tables, white four-tops, small rounds at the glass.
+        T(1760, 490, 260, 46, 0, 16, 'ns');
+        T(1690, 610, 260, 46, 0, 16, 'ns');
+        for (const y of [500, 620, 740]) for (const x of [1960, 2080, 2200]) T(x, y, 48, 48, 0, 4, 'nesw');
+        for (const x of [2130, 2230, 2330]) T(x, 295, 44, 44, 0, 3, 'esw', 'round');
+        // Under the second floor's centre room: four-tops, then rounds for six.
+        for (const y of [900, 1040]) for (let x = 1080; x <= 2200; x += 140) T(x, y, 48, 48, 0, 4, 'nesw');
+        for (let x = 1150; x <= 2110; x += 160) T(x, 1200, 61, 61, 0, 6, 'nesw', 'round');
 
         const stations = [
-            station('up-cafe', 'Coffee & Dessert', '#b9774a', 'dessert', [1100, 1600, 300, 48], 2, 40, 12,
-                P(1130, 1545, 1420, 1545), [
-                    dish('Drip Coffee', 'vegan', true, true, 3),
-                    dish('Latte', 'vegetarian', true, true, 2),
-                    dish('Chocolate Brownie', 'vegetarian', false, true, 2),
-                    dish('Fruit Cup', 'vegan', true, true, 1)
+            // Garden is an island people walk along: salad on the hall side, fruit on the west.
+            station('garden', 'Garden Salad Bar', '#39d5e8', 'food', [1528, 1624, 287, 56], 1, 90, 25,
+                P(1500, 1570, 1500, 1500, 1660, 1500), [
+                    dish('Build-Your-Own Salad', 'vegan', true, true, 3),
+                    dish('Avocado Toast', 'vegan', false, true, 2)
+                ], { style: 'walkalong', startEnd: 'right' }),
+            station('fruit', 'Fruit & Yogurt', '#7fe0a0', 'dessert', [1528, 1680, 50, 150], 2, 25, 8,
+                P(1482, 1700, 1482, 1880), [
+                    dish('Fresh Fruit', 'vegan', true, true, 3),
+                    dish('Yogurt & Berries', 'vegetarian', true, true, 1)
                 ]),
-            station('up-sandwich', 'Sandwiches', '#8bc34a', 'food', [1680, 1600, 300, 48], 2, 60, 18,
-                P(1710, 1545, 2050, 1545), [
+            station('grilled', 'Grilled', '#3ddc55', 'food', [1955, 1632, 55, 348], 2, 55, 18,
+                P(1900, 1890, 1900, 1640), [
+                    dish('Hamburger', 'meat', false, false, 3),
+                    dish('Grilled Chicken', 'meat', true, true, 2),
+                    dish('Black Bean Burger', 'vegan', false, true, 1)
+                ]),
+            station('simmered', 'Simmered', '#ff8a5c', 'food', [1715, 2072, 240, 50], 2, 30, 10,
+                P(1740, 2016, 1885, 2016), [
+                    dish('Gumbo', 'meat', false, false, 2),
+                    dish('Vegetable Soup', 'vegan', true, true, 1)
+                ]),
+            station('carved', 'Carved', '#c08457', 'food', [1388, 2072, 240, 50], 2, 45, 14,
+                P(1605, 2016, 1420, 2016), [
+                    dish('Roast Turkey Plate', 'meat', true, false, 2),
+                    dish('Halal Roast Chicken', 'meat', true, true, 2)
+                ]),
+            station('crafted', 'Crafted', '#9ccc3c', 'food', [1335, 1632, 50, 348], 2, 60, 18,
+                P(1440, 1890, 1440, 1640), [
                     dish('Turkey Club', 'meat', false, false, 3),
-                    dish('Halal Chicken Wrap', 'meat', false, true, 2),
-                    dish('Caprese Panini', 'vegetarian', false, true, 2),
-                    dish('Hummus Veggie Wrap', 'vegan', false, true, 1),
-                    dish('GF Roast Veggie Sandwich', 'vegan', true, true, 1)
+                    dish('Caprese Sandwich', 'vegetarian', false, true, 1),
+                    dish('Hummus Wrap', 'vegan', false, true, 1)
                 ]),
-            station('up-dish', 'Dish Return (upstairs)', '#ff9d2e', 'dish', [2280, 1600, 180, 48], 2, 8, 3,
-                P(2440, 1545, 2300, 1545), [])
+            station('hearth', 'Hearth', '#ff5ad5', 'food', [1165, 1624, 165, 50], 2, 50, 15,
+                P(1345, 1572, 1345, 1420), [
+                    dish('Red Beans & Rice', 'vegan', true, true, 2),
+                    dish('Fried Chicken', 'meat', false, false, 3)
+                ]),
+            station('drinks-1', 'Drinks', '#f4e93c', 'drinks', [765, 2105, 43, 290], 4, 18, 6,
+                P(710, 2130, 710, 1900), drinksMenu()),
+            station('dish-1', 'Dish Return', '#ff9d2e', 'dish', [990, 1624, 104, 40], 2, 8, 3,
+                P(1010, 1568, 850, 1568), [])
         ];
 
         return {
-            id: 'fl-upper', name: 'Upstairs (sample)', width: W, height: H, pxPerMeter: PX_PER_M,
+            id: 'fl-first', name: 'First floor (est.)', width: W, height: H, pxPerMeter: PX_PER_M,
             image: { src: '', opacity: 0.85, visible: true },
-            walls, stations, tables, entrances: [], exits: []
+            walls, stations, tables,
+            restrooms: [
+                { id: 'wc-men-1', name: "Men's restroom", kind: 'men', x: 791, y: 2506, w: 168, h: 88, rot: 0, side: 'n', doorAt: 0.5, stalls: 5, meanSec: 120 },
+                { id: 'wc-women-1', name: "Women's restroom", kind: 'women', x: 969, y: 2506, w: 168, h: 88, rot: 0, side: 'n', doorAt: 0.5, stalls: 5, meanSec: 170 }
+            ],
+            entrances: [{ id: 'en-court', name: 'Courtyard Entrance', x: 2505, y: 500, weight: 3 }],
+            exits: [{ id: 'ex-court', name: 'Courtyard Exit', x: 2505, y: 590 }]
         };
+    }
+
+    function secondFloorOnly() {
+        // On its own the floor has nowhere to go, so stairs and elevator stay solid.
+        const floor = secondFloor();
+        rectWall(floor.walls, 'elevator', ELEVATOR.x, ELEVATOR.y, ELEVATOR.w, ELEVATOR.h);
+        return { version: 3, floors: [floor], connectors: [] };
     }
 
     function commons() {
-        // The stairs are drawn on the plan, but there is no floor for them to lead to
-        // yet, so the flights are walls (tagged `stairwell`) and there are no connectors.
-        return { version: 3, floors: [mainFloor()], connectors: [] };
-    }
+        const lower = firstFloor(), upper = secondFloor();
+        // Upstairs, people step off the south half of the left and right stairs. The north
+        // half is an opening in the floor.
+        for (const [side, flight] of [['left', LEFT], ['right', RIGHT]])
+            Object.assign(upper.walls.find(w => w.stairwell === side), upperFlight(flight));
+        upper.walls = upper.walls.filter(w => w.stairwell !== 'top');
 
-    function twoFloor() {
-        const main = mainFloor(), upper = sampleUpstairs();
-
-        // Open the lower flight of both stairwells; the upper flight stays blocked,
-        // because on this floor it is overhead.
-        for (const [side, flight] of [['left', LEFT], ['right', RIGHT]]) {
-            const wall = main.walls.find(w => w.stairwell === side);
-            Object.assign(wall, upperFlight(flight));
-        }
-        rectWall(main.walls, 'elevator-shaft', ELEVATOR.x + ELEVATOR.w, ELEVATOR.y, 5, ELEVATOR.h);
-
-        const stairs = (id, name, flight) => ({
-            id, kind: 'stairs', name, dir: 'both', travelSec: 0, capacity: 0,
+        const link = (id, kind, name, capacity, low, lowSide, high, highSide) => ({
+            id, kind, name, dir: 'both', travelSec: 0, capacity,
             ends: [
-                Object.assign({ floor: main.id }, lowerFlight(flight), { side: 's' }),
-                Object.assign({ floor: upper.id }, upperFlight(flight), { side: 'n' })
+                Object.assign({ floor: lower.id }, low, { side: lowSide }),
+                Object.assign({ floor: upper.id }, high, { side: highSide })
             ]
         });
+        const flight = (id, name, f) => link(id, 'stairs', name, 0, upperFlight(f), 'n', lowerFlight(f), 's');
         return {
             version: 3,
-            floors: [main, upper],
+            floors: [lower, upper],
             connectors: [
-                stairs('cn-stairs-left', 'Left stairs', LEFT),
-                stairs('cn-stairs-right', 'Right stairs', RIGHT),
-                {
-                    // Sample position: the plan's own elevators are in staff-only areas.
-                    id: 'cn-elevator', kind: 'elevator', name: 'Elevator', dir: 'both', travelSec: 0, capacity: 8,
-                    ends: [
-                        Object.assign({ floor: main.id }, ELEVATOR, { side: 'w' }),
-                        Object.assign({ floor: upper.id }, ELEVATOR, { side: 'w' })
-                    ]
-                }
+                Object.assign(link('cn-stairs-big', 'stairs', 'Big staircase', 0, GRAND.low, 'e', GRAND.high, 'w'), { appeal: 1.25 }),
+                flight('cn-stairs-left', 'Left stairs', LEFT),
+                flight('cn-stairs-right', 'Right stairs', RIGHT),
+                link('cn-elevator', 'elevator', 'Elevator', 8, ELEVATOR, 's', ELEVATOR, 'w')
             ]
         };
     }
 
-    return { commons, twoFloor };
+    return { commons, secondFloorOnly };
 })();
 
 if (typeof module !== 'undefined') module.exports = { DefaultLayouts };

@@ -111,7 +111,7 @@ class Audit {
             steps: 0, walkSec: 0, walkM: 0, minClear: 1, inside: 0, tight: 0, crossed: 0, teleports: 0, fast: 0, maxStep: 0,
             reversals: 0, turns: 0, stops: 0, stuckSec: 0, longestStuck: 0, frozen: 0,
             overlapSec: 0, deepSec: 0, minPair: 9, seatedOverlapSec: 0, lineSwap: 0, lineTight: 0, lineOff: 0, lineOffMax: 0, lineHopeless: 0, linesTouch: 0, cutThrough: 0,
-            idleSec: 0, needSec: 0, onSeatSec: 0, trips: 0, detour: 0, detourMax: 0, long: 0, leaks: 0, together: 0, parties: 0, stairTight: 0, floorJump: 0, liftOver: 0, spin: 0
+            idleSec: 0, needSec: 0, onSeatSec: 0, trips: 0, detour: 0, detourMax: 0, long: 0, leaks: 0, together: 0, parties: 0, stairTight: 0, floorJump: 0, liftOver: 0, spin: 0, slideSteps: 0, slideClear: 1, doorSteps: 0
         };
         this.byKind = {}; this.examples = {}; this.det = [];
         this.seatTable = new Map();
@@ -127,7 +127,7 @@ class Audit {
         const alive = new Set(S.agents);
         for (const s of S.seats) if (s.who) { if (!alive.has(s.who)) bad('seat held by someone who left', s.who); else if (s.who.seat !== s) bad('seat holder does not know it', s.who); }
         const inLine = new Map();
-        const lines = [...S.stations.map(s => [s.line, s]), ...S.connectors.flatMap(c => (c.lines || []).map(l => [l, c]))];
+        const lines = [...S.stations.map(s => [s.line, s]), ...S.connectors.flatMap(c => (c.lines || []).map(l => [l, c])), ...S.restrooms.map(r => [r.line, r])];
         for (const [l, owner] of lines) for (const a of l.members) {
             if (inLine.has(a)) bad('in two lines', a); inLine.set(a, l);
             if (!alive.has(a)) bad(`ghost in line at ${owner.id}`, a); else if (a.line !== l) bad('line member does not know it', a);
@@ -136,6 +136,23 @@ class Audit {
             if (!alive.has(p.who)) bad(`ghost at counter ${s.id}`, p.who); else if (p.who.spot !== p) bad('spot holder does not know it', p.who);
             if (p.who.state !== 'serving' && p.who.state !== 'toCounter') bad('spot held but not being served', p.who);
         }
+        // walk-along counters: one after another, always forwards
+        for (const s of S.stations) if (s.track) {
+            if (s.walkers.length > s.spots.length) bad(`${s.walkers.length} people along ${s.id}`);
+            if (s.walkers.length !== s.spots.filter(p => p.who).length) bad(`places and people along ${s.id} differ`);
+            s.walkers.forEach((a, i) => {
+                if (!alive.has(a)) bad(`ghost along ${s.id}`, a);
+                if (a.stn !== s || (a.state !== 'serving' && a.state !== 'toCounter')) bad(`not really along ${s.id}`, a);
+                const w = i && s.walkers[i - 1]; if (a.along && w && (!w.along || w.along.u - a.along.u < 0.55)) bad(`too close to the person ahead along ${s.id}`, a);
+            });
+        }
+        // restrooms: everyone inside is known to be inside, once, and never more than fit
+        const inRoom = new Map();
+        for (const r of S.restrooms) {
+            if (r.inside.length > r.stalls) bad(`${r.inside.length} in ${r.id}, room for ${r.stalls}`);
+            for (const a of [...r.inside, ...(r.passing ? [r.passing] : [])]) { if (inRoom.has(a) || !alive.has(a)) bad(`ghost in ${r.id}`, a); inRoom.set(a, r); if (r.kind !== 'all' && r.kind !== a.wcKind) bad(`wrong door ${r.id}`, a); }
+        }
+        const sliding = new Set(S.sliders.flat());
         const riding = new Set();
         for (const c of S.connectors) {
             for (const q of c.laneQ || []) for (const a of q) riding.add(a);
@@ -148,6 +165,9 @@ class Audit {
             if (a.line && inLine.get(a) !== a.line) bad('thinks it is in line', a);
             if ((a.mode === 'line' || a.mode === 'lift') && !a.line) bad('waiting in no line', a);
             if (a.mode === 'ride' && !riding.has(a)) bad('riding nothing', a);
+            if ((a.mode === 'slide') !== sliding.has(a) || (a.mode === 'slide' && a.slide.seat.who !== a)) bad('sliding nowhere', a);
+            if ((a.mode === 'inside' || a.mode === 'door') && (a.state !== 'restroom' || inRoom.get(a) !== a.room)) bad('in no restroom', a);
+            if (a.state === 'gettingUp' && a.mode !== 'slide') bad('getting up from nothing', a);
             if ((a.state === 'serving' || a.state === 'toCounter') && (!a.spot || a.spot.who !== a)) bad('served at no counter', a);
             if (a.state === 'leaving' && a.seat) bad('leaving with a seat', a);
         }
@@ -171,15 +191,19 @@ class Audit {
                 if (jump > cap * 2 + 0.02) { M.teleports++; this.tally('teleports', move, 1); this.hit('teleports', a, `jump ${jump.toFixed(2)} m, ${move}`); }
                 else if (jump > cap * 1.35 + 0.01) { M.fast++; this.tally('fast', move, 1); this.hit('fast', a, `${(jump / dt).toFixed(2)} m/s, ${move}`); }
             } else if (jump > 1.0) { M.floorJump++; this.hit('floorJump', a, `${jump.toFixed(2)} m`); }
-            if (a.mode !== 'ride') {
+            if (a.mode === 'door') { // only ever in the doorway
+                const r = a.room, dx = a.x - r.door.x, dy = a.y - r.door.y, u = dx * r.n[0] + dy * r.n[1], v = Math.abs(dx * r.t[0] + dy * r.t[1]);
+                M.doorSteps++; if (u < -0.45 || u > 1 || v > (u < 0.2 ? 0.12 : 0.6)) { M.inside++; this.hit('inside', a, `beside the door of ${r.id}`); }
+            }
+            if (a.mode !== 'ride' && a.mode !== 'inside' && a.mode !== 'door') {
                 // ---- walls and furniture
                 const c = this.solid.at(a.floor, a.x, a.y);
                 if (c.d < M.minClear) { M.minClear = c.d; this.worst = `t=${S.time.toFixed(1)} #${a.id} ${a.state} at ${c.what} f${a.floor} (${a.x.toFixed(2)},${a.y.toFixed(2)})`; }
                 if (c.d < 0.005) { M.inside++; this.hit('inside', a, c.what); }
                 if (c.d < 0.14) { M.tight++; this.tally('tight', c.what + ' ' + a.state, 1); }
-                if (a.floor === p.floor && p.mode !== 'ride' && jump > 0.02) for (let q = 1, n = Math.ceil(jump / 0.03); q < n; q++)
+                if (a.floor === p.floor && p.mode !== 'ride' && p.mode !== 'door' && jump > 0.02) for (let q = 1, n = Math.ceil(jump / 0.03); q < n; q++)
                     if (this.solid.at(a.floor, p.x + (a.x - p.x) * q / n, p.y + (a.y - p.y) * q / n).d < 0) { M.crossed++; this.hit('crossed', a, move); break; }
-                if (!seated) foot.push(a);
+                if (a.mode === 'slide') { M.slideSteps++; if (c.d < M.slideClear) M.slideClear = c.d; } else if (!seated) foot.push(a);
             }
             if (wants) {
                 const v = jump / dt;
@@ -249,6 +273,7 @@ class Audit {
         const S = this.sim, M = this.m, all = [];
         for (const s of S.stations) all.push([s.line, s, s.floor]);
         for (const c of S.connectors) (c.lines || []).forEach((l, k) => c.kind === 'elevator' && all.push([l, c, c.ends[k].floor]));
+        for (const r of S.restrooms) all.push([r.line, r, r.floor]);
         const seg = [];
         for (const [l, owner, floor] of all) {
             const Q = l.members;
@@ -262,7 +287,7 @@ class Audit {
                 if (a.lineS - b.lineS < 0.4) M.lineTight += dt;
                 if (hyp(a.x - b.x, a.y - b.y) < 1) seg.push({ a, b, floor, owner });
             }
-            if (owner.spots && owner.open && Q.length) {
+            if (owner.spots && !owner.track && owner.open && Q.length) {
                 const free = owner.spots.filter(p => !p.who || p.who.state === 'toCounter').length;
                 M.idleSec += Math.min(free, Q.length + owner.spots.filter(p => p.who && p.who.state === 'toCounter').length) * dt; M.needSec += owner.spots.length * dt;
             }
@@ -302,7 +327,7 @@ class Audit {
             overlapSecPerHour: r(M.overlapSec / hours), deepSecPerHour: r(M.deepSec / hours), minPair: r(M.minPair), backwardsPct: r(M.spin / (M.walkSec || 1) * 100),
             lineSwaps: M.lineSwap, lineTightSec: r(M.lineTight), lineOffSec: r(M.lineOff), linesTouchSec: r(M.linesTouch), cutThrough: M.cutThrough, idlePct: r(M.idleSec / (M.needSec || 1) * 100),
             onSeatSec: r(M.onSeatSec), trips: M.trips, detour: r(M.detour / (M.trips || 1)), detour95: r(this.det[Math.floor(this.det.length * 0.95)] || 0), detourMax: r(M.detourMax), longTrips: M.long,
-            together: par ? r(tog / par) : 1, floorJump: M.floorJump, liftOver: M.liftOver, leaks: M.leaks, forced: this.sim.stats.forced
+            together: par ? r(tog / par) : 1, floorJump: M.floorJump, liftOver: M.liftOver, leaks: M.leaks, slideClear: r(M.slideClear), slideSteps: M.slideSteps, doorSteps: M.doorSteps, forced: this.sim.stats.forced
         };
     }
 }
